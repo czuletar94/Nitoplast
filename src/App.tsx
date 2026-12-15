@@ -14,21 +14,34 @@ import { SettingsView } from './views/SettingsView';
 const NitoplastShell: React.FC = () => {
   const { activeView, setActiveView } = useNitoplast();
   const [quickNewOrder, setQuickNewOrder] = useState(false);
+  const [inspectOrderId, setInspectOrderId] = useState<string | null>(null);
 
   const handleOpenNewOrder = () => {
     setActiveView('orders');
     setQuickNewOrder(true);
   };
 
+  const handleInspectOrder = (orderId: string) => {
+    setInspectOrderId(orderId);
+    setActiveView('orders');
+  };
+
   return (
-    <Layout onQuickNewOrder={handleOpenNewOrder}>
-      {activeView === 'dashboard' && <DashboardView onOpenNewOrder={handleOpenNewOrder} />}
+    <Layout>
+      {activeView === 'dashboard' && (
+        <DashboardView
+          onOpenNewOrder={handleOpenNewOrder}
+          onInspectOrder={handleInspectOrder}
+        />
+      )}
       {activeView === 'clients' && <ClientsView />}
       {activeView === 'products' && <ProductsView />}
       {activeView === 'orders' && (
         <OrdersView
           externalCreateOpen={quickNewOrder}
           onExternalCreateClose={() => setQuickNewOrder(false)}
+          externalInspectOrderId={inspectOrderId}
+          onExternalInspectClear={() => setInspectOrderId(null)}
         />
       )}
       {activeView === 'inventory' && <InventoryView />}

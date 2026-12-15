@@ -1,15 +1,16 @@
 import React, { useRef, useState } from 'react';
-import { AlertCircle, Download, RotateCcw, Save, Upload } from 'lucide-react';
+import { AlertCircle, Database, Download, Save, Trash2, Upload } from 'lucide-react';
 import { useNitoplast } from '../context/NitoplastContext';
 
 export const SettingsView: React.FC = () => {
-  const { state, updateConfig, restoreSeedData, exportJson, importJson } = useNitoplast();
+  const { state, updateConfig, restoreSeedData, clearAllData, exportJson, importJson } =
+    useNitoplast();
 
   const [umbral, setUmbral] = useState(String(state.config.umbralEnvioDomicilio));
   const [iva, setIva] = useState(String(state.config.tasaIva));
   const [empresaDireccion, setEmpresaDireccion] = useState(state.config.empresaDireccion);
   const [empresaTelefono, setEmpresaTelefono] = useState(state.config.empresaTelefono);
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'seed' | 'clear' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -47,7 +48,6 @@ export const SettingsView: React.FC = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
       const res = importJson(content);
       if (res.ok) {
-        // Sync local inputs after import
         const parsed = JSON.parse(content);
         if (parsed?.config) {
           setUmbral(String(parsed.config.umbralEnvioDomicilio));
@@ -159,13 +159,31 @@ export const SettingsView: React.FC = () => {
       {/* Demo Data & Backup Section */}
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         <h2 className="text-base font-semibold text-slate-900">
-          Respaldo de Datos y Modo Demostración (localStorage)
+          Gestión de Datos y Modo Demostración (localStorage)
         </h2>
         <p className="mt-0.5 text-xs text-slate-500">
-          Exporte una copia completa en JSON, importe un respaldo previo o restaure los datos semilla de NITOPLAST S.A.S.
+          Cargue el conjunto de datos de prueba consistentes, vacíe la base local para operar desde cero o realice respaldos JSON.
         </p>
 
         <div className="mt-5 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setConfirmAction('seed')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+          >
+            <Database className="h-4 w-4" />
+            <span>Cargar datos de prueba</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfirmAction('clear')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>Vaciar todos los datos</span>
+          </button>
+
           <button
             type="button"
             onClick={handleExport}
@@ -190,43 +208,46 @@ export const SettingsView: React.FC = () => {
             onChange={handleImportFile}
             className="hidden"
           />
+        </div>
 
-          {!confirmReset ? (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-            >
-              <RotateCcw className="h-4 w-4" />
-              <span>Restaurar datos de prueba</span>
-            </button>
-          ) : (
-            <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5">
-              <span className="text-xs font-medium text-amber-900">
-                ¿Restaurar todos los registros iniciales?
-              </span>
+        {confirmAction && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+            <span className="text-xs font-medium text-amber-950">
+              {confirmAction === 'seed'
+                ? '¿Reemplazar los datos actuales con los datos de prueba de NITOPLAST S.A.S.?'
+                : '¿Está seguro de vaciar todos los clientes, productos, pedidos, órdenes y facturas?'}
+            </span>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  restoreSeedData();
-                  setConfirmReset(false);
-                  setUmbral('500');
-                  setIva('19');
+                  if (confirmAction === 'seed') {
+                    restoreSeedData();
+                    setUmbral('500');
+                    setIva('19');
+                  } else {
+                    clearAllData();
+                  }
+                  setConfirmAction(null);
                 }}
-                className="rounded-md bg-amber-700 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-800"
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold text-white ${
+                  confirmAction === 'clear'
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-emerald-700 hover:bg-emerald-800'
+                }`}
               >
                 Confirmar
               </button>
               <button
                 type="button"
-                onClick={() => setConfirmReset(false)}
-                className="rounded-md px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                onClick={() => setConfirmAction(null)}
+                className="rounded-md px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-amber-100"
               >
                 Cancelar
               </button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </section>
     </div>
   );

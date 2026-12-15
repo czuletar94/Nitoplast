@@ -34,7 +34,7 @@ export interface Product {
   categoria: ProductCategory;
   nombre: string;
   tamano: string;
-  calibreMaterial: string;
+  calibre: string;
   color: string;
   unidadesPorPaquete: number;
   precioUnitario: number;
@@ -105,10 +105,9 @@ export interface Order {
 
 export type ProductionStatus =
   | 'Pendiente'
-  | 'En Extrusión'
-  | 'En Corte y Sellado'
-  | 'Control de Calidad'
-  | 'Completada'
+  | 'En Producción'
+  | 'Pendiente Control de Calidad'
+  | 'Finalizada'
   | 'Cancelada';
 
 export interface ProductionOrder {

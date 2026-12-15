@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { createSeedData, OPERATORS_LIST } from '../data/seedData';
+import { createEmptyData, createSeedData, OPERATORS_LIST } from '../data/seedData';
 import {
   Client,
   DefectiveReturnBatch,
@@ -16,7 +16,6 @@ import {
   PaymentMethod,
   Product,
   ProductionOrder,
-  ProductionStatus,
   RawMaterial,
   UserRole,
   ViewId,
@@ -29,7 +28,7 @@ import {
   normalizeText,
 } from '../utils/format';
 
-const STORAGE_KEY = 'nitoplast_erp_state_v1';
+const STORAGE_KEY = 'nitoplast_erp_state_v2';
 
 export interface ToastMessage {
   id: string;
@@ -72,7 +71,10 @@ interface NitoplastContextValue {
 
   // Clients
   addClient: (data: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>) => ActionResult<Client>;
-  updateClient: (id: string, data: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>) => ActionResult<Client>;
+  updateClient: (
+    id: string,
+    data: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>
+  ) => ActionResult<Client>;
   deleteClient: (id: string) => ActionResult;
 
   // Products
@@ -90,7 +92,7 @@ interface NitoplastContextValue {
   cancelOrder: (orderId: string) => ActionResult;
   generateProductionForOrder: (orderId: string) => ActionResult<ProductionOrder[]>;
 
-  // Production
+  // Production & Mandatory Quality Control
   createProductionOrder: (input: {
     productoId: string;
     cantidadSolicitada: number;
@@ -99,13 +101,15 @@ interface NitoplastContextValue {
     pedidoId?: string;
     observaciones?: string;
   }) => ActionResult<ProductionOrder>;
-  advanceProductionOrder: (opId: string, nextStatus: ProductionStatus) => ActionResult;
-  reportProductionUnits: (
+  startProductionOrder: (opId: string) => ActionResult;
+  finishProductionToQualityCheck: (opId: string) => ActionResult;
+  approveQualityControl: (
     opId: string,
-    approvedDelta: number,
-    defectiveDelta: number,
-    markComplete: boolean
+    approvedUnits: number,
+    defectiveUnits: number,
+    observaciones?: string
   ) => ActionResult;
+  cancelProductionOrder: (opId: string) => ActionResult;
   toggleAdditionalOperators: (opId: string) => void;
 
   // Inventory & Mermas
@@ -145,6 +149,7 @@ interface NitoplastContextValue {
   // Config & Backup
   updateConfig: (config: Partial<GlobalConfig>) => ActionResult;
   restoreSeedData: () => void;
+  clearAllData: () => void;
   exportJson: () => string;
   importJson: (jsonText: string) => ActionResult;
 }
@@ -177,13 +182,19 @@ function loadInitialState(): NitoplastState {
     if (raw) {
       const parsed = JSON.parse(raw) as NitoplastState;
       if (parsed && Array.isArray(parsed.clients) && Array.isArray(parsed.products) && parsed.config) {
-        return parsed;
+        return {
+          ...parsed,
+          products: parsed.products.map((p: Product & { calibreMaterial?: string }) => ({
+            ...p,
+            calibre: p.calibre ?? p.calibreMaterial ?? 'Calibre 2.0',
+          })),
+        };
       }
     }
   } catch {
-    // Fallback to seed data if storage is corrupted
+    // Fallback to empty initial state
   }
-  return createSeedData();
+  return createEmptyData();
 }
 
 function nextSequentialCode(prefix: string, existingCodes: string[], startNumber: number): string {
@@ -198,6 +209,129 @@ function nextSequentialCode(prefix: string, existingCodes: string[], startNumber
     }
   }
   return `${prefix}-${maxNum + 1}`;
+}
+
+export function isActiveProductionStatus(status: ProductionOrder['estado']): boolean {
+  return (
+    status === 'Pendiente' ||
+    status === 'En Producción' ||
+    status === 'Pendiente Control de Calidad'
+  );
+}
+
+/**
+ * Reconciles waiting orders ('Confirmado' / 'En Producción') with current free stock and active production orders.
+ * Guarantees an order NEVER stays stuck in 'En Producción' when its linked OP finished or when free stock covers it.
+ */
+function reconcileWaitingOrders(params: {
+  orders: Order[];
+  products: Product[];
+  productionOrders: ProductionOrder[];
+  deliveries: Delivery[];
+  actorRole: UserRole;
+  priorityOrderId?: string;
+}): {
+  orders: Order[];
+  products: Product[];
+  deliveries: Delivery[];
+  movements: InventoryMovement[];
+  newlyReadyOrderCodes: string[];
+} {
+  const productsCopy = params.products.map((p) => ({ ...p }));
+  let ordersCopy = params.orders.map((o) => ({
+    ...o,
+    items: o.items.map((it) => ({ ...it })),
+  }));
+  const deliveriesCopy = [...params.deliveries];
+  const movementsAdded: InventoryMovement[] = [];
+  const newlyReadyOrderCodes: string[] = [];
+  const nowIso = new Date().toISOString();
+
+  // Process priority order first, then remaining waiting orders oldest-first
+  const waitingOrders = ordersCopy
+    .filter((o) => o.estado === 'Confirmado' || o.estado === 'En Producción')
+    .sort((a, b) => {
+      if (params.priorityOrderId && a.id === params.priorityOrderId) return -1;
+      if (params.priorityOrderId && b.id === params.priorityOrderId) return 1;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+
+  for (const ord of waitingOrders) {
+    // Try reserving any available free stock for unreserved quantities on this order
+    for (const item of ord.items) {
+      const needed = Math.max(0, item.cantidad - item.cantidadReservada);
+      if (needed <= 0) continue;
+
+      const prod = productsCopy.find((p) => p.id === item.productoId);
+      if (!prod) continue;
+
+      const freeStock = Math.max(0, prod.stockFisico - prod.stockReservado);
+      const toReserve = Math.min(needed, freeStock);
+      if (toReserve > 0) {
+        prod.stockReservado += toReserve;
+        item.cantidadReservada += toReserve;
+        movementsAdded.push({
+          id: generateId('mov'),
+          fecha: nowIso,
+          tipo: 'Reserva Pedido',
+          productoId: prod.id,
+          productoNombre: prod.nombre,
+          cantidad: toReserve,
+          referencia: ord.codigo,
+          actorRol: params.actorRole,
+          nota: `Reserva automática de inventario para ${ord.codigo}.`,
+        });
+      }
+    }
+
+    const allFulfilled = ord.items.every((it) => it.cantidadReservada >= it.cantidad);
+    if (allFulfilled) {
+      if (ord.estado !== 'Listo para Entrega') {
+        ord.estado = 'Listo para Entrega';
+        newlyReadyOrderCodes.push(ord.codigo);
+      }
+
+      const hasDelivery = deliveriesCopy.some(
+        (d) => d.pedidoId === ord.id && d.estado !== 'Cancelado'
+      );
+      if (!hasDelivery) {
+        const deliveryCode = nextSequentialCode(
+          'ENT',
+          deliveriesCopy.map((d) => d.codigo),
+          201
+        );
+        deliveriesCopy.unshift({
+          id: generateId('ent'),
+          codigo: deliveryCode,
+          pedidoId: ord.id,
+          pedidoCodigo: ord.codigo,
+          clienteNombre: ord.clienteNombre,
+          modalidad: ord.modalidadEntrega,
+          direccion: ord.direccionEntrega,
+          telefono: ord.telefonoEntrega,
+          estado:
+            ord.modalidadEntrega === 'Recogida en empresa'
+              ? 'En espera de recogida'
+              : 'Pendiente de despacho',
+          fechaProgramada: addDaysIso(1),
+          observaciones: `Listo para entrega tras cobertura de inventario.`,
+        });
+      }
+    } else {
+      const hasActiveOP = params.productionOrders.some(
+        (op) => op.pedidoId === ord.id && isActiveProductionStatus(op.estado)
+      );
+      ord.estado = hasActiveOP ? 'En Producción' : 'Confirmado';
+    }
+  }
+
+  return {
+    orders: ordersCopy,
+    products: productsCopy,
+    deliveries: deliveriesCopy,
+    movements: movementsAdded,
+    newlyReadyOrderCodes,
+  };
 }
 
 export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -219,7 +353,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setToasts((prev) => [...prev, { id, type, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+    }, 4500);
   };
 
   const dismissToast = (id: string) => {
@@ -377,11 +511,11 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const codigo = data.codigo.trim().toUpperCase();
     const nombre = data.nombre.trim();
     const tamano = data.tamano.trim();
-    const calibreMaterial = data.calibreMaterial.trim();
+    const calibre = data.calibre.trim();
     const color = data.color.trim();
 
-    if (!codigo || !nombre || !tamano || !calibreMaterial || !color) {
-      return { ok: false, error: 'Complete código, nombre, tamaño, calibre/material y color.' };
+    if (!codigo || !nombre || !tamano || !calibre || !color) {
+      return { ok: false, error: 'Complete código, nombre, tamaño, calibre y color.' };
     }
     if (!Number.isFinite(data.precioUnitario) || data.precioUnitario <= 0) {
       return { ok: false, error: 'El precio unitario debe ser un número mayor a 0.' };
@@ -399,12 +533,12 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         data.estado === 'Activo' &&
         normalizeText(p.nombre) === normalizeText(nombre) &&
         normalizeText(p.tamano) === normalizeText(tamano) &&
-        normalizeText(p.calibreMaterial) === normalizeText(calibreMaterial) &&
+        normalizeText(p.calibre) === normalizeText(calibre) &&
         normalizeText(p.color) === normalizeText(color)
       ) {
         return {
           ok: false,
-          error: `Producto duplicado: ya existe "${p.nombre}" (${p.tamano}, ${p.color}) en el catálogo activo.`,
+          error: `Producto duplicado: ya existe "${p.nombre}" (${p.tamano}, ${p.calibre}, ${p.color}) en el catálogo activo.`,
         };
       }
     }
@@ -415,7 +549,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       codigo,
       nombre,
       tamano,
-      calibreMaterial,
+      calibre,
       color,
       stockReservado: 0,
       stockDefectuoso: 0,
@@ -439,11 +573,11 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       codigo: (data.codigo ?? existing.codigo).trim().toUpperCase(),
       nombre: (data.nombre ?? existing.nombre).trim(),
       tamano: (data.tamano ?? existing.tamano).trim(),
-      calibreMaterial: (data.calibreMaterial ?? existing.calibreMaterial).trim(),
+      calibre: (data.calibre ?? existing.calibre).trim(),
       color: (data.color ?? existing.color).trim(),
     };
 
-    if (!merged.codigo || !merged.nombre || !merged.tamano || !merged.calibreMaterial || !merged.color) {
+    if (!merged.codigo || !merged.nombre || !merged.tamano || !merged.calibre || !merged.color) {
       return { ok: false, error: 'Complete todos los campos obligatorios del producto.' };
     }
     if (!Number.isFinite(merged.precioUnitario) || merged.precioUnitario <= 0) {
@@ -463,7 +597,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         merged.estado === 'Activo' &&
         normalizeText(p.nombre) === normalizeText(merged.nombre) &&
         normalizeText(p.tamano) === normalizeText(merged.tamano) &&
-        normalizeText(p.calibreMaterial) === normalizeText(merged.calibreMaterial) &&
+        normalizeText(p.calibre) === normalizeText(merged.calibre) &&
         normalizeText(p.color) === normalizeText(merged.color)
       ) {
         return {
@@ -500,7 +634,6 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: false, error: 'Agregue al menos un producto al pedido.' };
     }
 
-    // Merge duplicate product rows if any
     const aggregatedMap = new Map<string, number>();
     for (const row of input.items) {
       if (!row.productoId || !Number.isFinite(row.cantidad) || row.cantidad <= 0) {
@@ -528,7 +661,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const orderCode = nextSequentialCode(
       'PED',
       state.orders.map((o) => o.codigo),
-      1045
+      1001
     );
     const nowIso = new Date().toISOString();
 
@@ -583,13 +716,15 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     let totalPagado = 0;
     const newPayments: Payment[] = [];
+    const orderId = generateId('ord');
+
     if (input.pagoInicial && input.pagoInicial.monto > 0) {
       const pagoMonto = Math.min(total, Math.round(input.pagoInicial.monto));
       totalPagado = pagoMonto;
       newPayments.push({
         id: generateId('pag'),
-        codigo: nextSequentialCode('PAG', state.payments.map((p) => p.codigo), 505),
-        pedidoId: '', // updated below
+        codigo: nextSequentialCode('PAG', state.payments.map((p) => p.codigo), 501),
+        pedidoId: orderId,
         pedidoCodigo: orderCode,
         clienteId: client.id,
         clienteNombre: client.nombre,
@@ -602,11 +737,6 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const hasShortfall = shortfalls.length > 0;
-    const orderId = generateId('ord');
-    if (newPayments[0]) {
-      newPayments[0].pedidoId = orderId;
-    }
-
     let orderStatus: Order['estado'] = 'Listo para Entrega';
     if (hasShortfall) {
       orderStatus = input.generarProduccionFaltante ? 'En Producción' : 'Confirmado';
@@ -642,7 +772,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const deliveryCode = nextSequentialCode(
         'ENT',
         state.deliveries.map((d) => d.codigo),
-        204
+        201
       );
       createdDeliveries.push({
         id: generateId('ent'),
@@ -671,20 +801,14 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       shortfalls.forEach((sf, index) => {
         const queuedForProd = state.productionOrders
           .filter(
-            (op) =>
-              op.productoId === sf.product.id &&
-              op.estado !== 'Completada' &&
-              op.estado !== 'Cancelada'
+            (op) => op.productoId === sf.product.id && isActiveProductionStatus(op.estado)
           )
-          .reduce(
-            (sum, op) => sum + Math.max(0, op.cantidadSolicitada - op.unidadesAprobadas),
-            0
-          );
+          .reduce((sum, op) => sum + op.cantidadSolicitada, 0);
         const days = computeEstimatedDays(sf.missing, sf.product.capacidadDiaria, queuedForProd);
         const opCode = nextSequentialCode(
           'OP',
           [...existingOpCodes, ...createdOPs.map((o) => o.codigo)],
-          303
+          301
         );
         const isRoll = sf.product.categoria === 'Rollo Plástico';
         const pelletsKg = Math.max(1, Math.round(sf.missing * (isRoll ? 1.8 : 0.032)));
@@ -727,7 +851,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         'info',
         createdOPs.length
           ? `Pedido ${orderCode} creado en producción con ${createdOPs.length} orden(es) de fabricación.`
-          : `Pedido ${orderCode} confirmado con faltante de inventario.`
+          : `Pedido ${orderCode} confirmado con déficit de inventario.`
       );
     } else {
       notify('success', `Pedido ${orderCode} confirmado y stock reservado (${modalidadEntrega}).`);
@@ -741,48 +865,77 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   ) => {
     const order = state.orders.find((o) => o.id === orderId);
     if (!order) return { ok: false, error: 'Pedido no encontrado.' };
-    if (order.estado === 'Cancelado' || order.estado === 'Finalizado') {
+    if (
+      order.estado === 'Cancelado' ||
+      order.estado === 'Finalizado' ||
+      order.estado === 'Entregado' ||
+      order.estado === 'Pago Pendiente'
+    ) {
       return { ok: false, error: 'El pedido no admite nuevas órdenes de producción.' };
     }
 
     const nowIso = new Date().toISOString();
+    const productsCopy = state.products.map((p) => ({ ...p }));
+    const movementsToAdd: InventoryMovement[] = [];
     const createdOPs: ProductionOrder[] = [];
     const existingOpCodes = state.productionOrders.map((o) => o.codigo);
 
-    for (const item of order.items) {
-      const missing = item.cantidad - item.cantidadReservada;
-      if (missing <= 0) continue;
+    // First reserve any newly available free stock for items of this order
+    const updatedOrderItems = order.items.map((item) => {
+      const stillUnreserved = Math.max(0, item.cantidad - item.cantidadReservada);
+      if (stillUnreserved <= 0) return item;
+
+      const prod = productsCopy.find((p) => p.id === item.productoId);
+      if (!prod) return item;
+
+      const freeStock = Math.max(0, prod.stockFisico - prod.stockReservado);
+      const toReserveNow = Math.min(stillUnreserved, freeStock);
+      if (toReserveNow > 0) {
+        prod.stockReservado += toReserveNow;
+        movementsToAdd.push({
+          id: generateId('mov'),
+          fecha: nowIso,
+          tipo: 'Reserva Pedido',
+          productoId: prod.id,
+          productoNombre: prod.nombre,
+          cantidad: toReserveNow,
+          referencia: order.codigo,
+          actorRol: activeRole,
+          nota: `Reserva de stock libre disponible para ${order.codigo}.`,
+        });
+        return { ...item, cantidadReservada: item.cantidadReservada + toReserveNow };
+      }
+      return item;
+    });
+
+    for (const item of updatedOrderItems) {
+      const missingAfterStock = Math.max(0, item.cantidad - item.cantidadReservada);
+      if (missingAfterStock <= 0) continue;
 
       const alreadyQueuedForOrder = state.productionOrders
         .filter(
           (op) =>
             op.pedidoId === order.id &&
             op.productoId === item.productoId &&
-            op.estado !== 'Completada' &&
-            op.estado !== 'Cancelada'
+            isActiveProductionStatus(op.estado)
         )
-        .reduce((sum, op) => sum + Math.max(0, op.cantidadSolicitada - op.unidadesAprobadas), 0);
+        .reduce((sum, op) => sum + op.cantidadSolicitada, 0);
 
-      const qtyToProduce = Math.max(0, missing - alreadyQueuedForOrder);
+      const qtyToProduce = Math.max(0, missingAfterStock - alreadyQueuedForOrder);
       if (qtyToProduce <= 0) continue;
 
-      const prod = state.products.find((p) => p.id === item.productoId);
+      const prod = productsCopy.find((p) => p.id === item.productoId);
       if (!prod) continue;
 
       const queuedGlobal = state.productionOrders
-        .filter(
-          (op) =>
-            op.productoId === prod.id &&
-            op.estado !== 'Completada' &&
-            op.estado !== 'Cancelada'
-        )
-        .reduce((sum, op) => sum + Math.max(0, op.cantidadSolicitada - op.unidadesAprobadas), 0);
+        .filter((op) => op.productoId === prod.id && isActiveProductionStatus(op.estado))
+        .reduce((sum, op) => sum + op.cantidadSolicitada, 0);
 
       const days = computeEstimatedDays(qtyToProduce, prod.capacidadDiaria, queuedGlobal);
       const opCode = nextSequentialCode(
         'OP',
         [...existingOpCodes, ...createdOPs.map((o) => o.codigo)],
-        303
+        301
       );
       const isRoll = prod.categoria === 'Rollo Plástico';
 
@@ -804,32 +957,80 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         fechaCreacion: nowIso,
         fechaLimiteEstimada: addDaysIso(days),
         pelletsEstimadosKg: Math.max(1, Math.round(qtyToProduce * (isRoll ? 1.8 : 0.032))),
-        observaciones: `Orden generada por faltante en ${order.codigo}.`,
+        observaciones: `Orden generada desde pedido ${order.codigo} por ${qtyToProduce} uds faltantes.`,
       });
+    }
+
+    const allFulfilledNow = updatedOrderItems.every((it) => it.cantidadReservada >= it.cantidad);
+
+    if (allFulfilledNow) {
+      const deliveriesCopy = [...state.deliveries];
+      if (!deliveriesCopy.some((d) => d.pedidoId === order.id && d.estado !== 'Cancelado')) {
+        deliveriesCopy.unshift({
+          id: generateId('ent'),
+          codigo: nextSequentialCode('ENT', deliveriesCopy.map((d) => d.codigo), 201),
+          pedidoId: order.id,
+          pedidoCodigo: order.codigo,
+          clienteNombre: order.clienteNombre,
+          modalidad: order.modalidadEntrega,
+          direccion: order.direccionEntrega,
+          telefono: order.telefonoEntrega,
+          estado:
+            order.modalidadEntrega === 'Recogida en empresa'
+              ? 'En espera de recogida'
+              : 'Pendiente de despacho',
+          fechaProgramada: addDaysIso(1),
+          observaciones: 'Stock libre suficiente reservado para entrega.',
+        });
+      }
+
+      setState((prev) => ({
+        ...prev,
+        products: productsCopy,
+        deliveries: deliveriesCopy,
+        orders: prev.orders.map((o) =>
+          o.id === order.id
+            ? { ...o, items: updatedOrderItems, estado: 'Listo para Entrega' }
+            : o
+        ),
+        movements: [...movementsToAdd, ...prev.movements],
+      }));
+      notify('success', `El inventario libre cubrió todo el pedido ${order.codigo}. Pasó a Listo para Entrega.`);
+      return { ok: true, data: [] };
     }
 
     if (createdOPs.length === 0) {
       return {
         ok: false,
-        error: 'Este pedido ya tiene todo el faltante cubierto por órdenes de producción activas o stock reservado.',
+        error: 'El faltante de este pedido ya está cubierto por órdenes de producción activas.',
       };
     }
 
     setState((prev) => ({
       ...prev,
+      products: productsCopy,
       productionOrders: [...createdOPs, ...prev.productionOrders],
       orders: prev.orders.map((o) =>
-        o.id === orderId ? { ...o, estado: 'En Producción' } : o
+        o.id === orderId ? { ...o, items: updatedOrderItems, estado: 'En Producción' } : o
       ),
+      movements: [...movementsToAdd, ...prev.movements],
     }));
-    notify('success', `Se generaron ${createdOPs.length} orden(es) de producción para ${order.codigo}.`);
+    notify(
+      'success',
+      `Se creó ${createdOPs.map((op) => op.codigo).join(', ')} para ${order.codigo}. Pedido actualizado a En Producción.`
+    );
     return { ok: true, data: createdOPs };
   };
 
   const cancelOrder: NitoplastContextValue['cancelOrder'] = (orderId) => {
     const order = state.orders.find((o) => o.id === orderId);
     if (!order) return { ok: false, error: 'Pedido no encontrado.' };
-    if (order.estado === 'Entregado' || order.estado === 'Finalizado' || order.estado === 'Cancelado') {
+    if (
+      order.estado === 'Entregado' ||
+      order.estado === 'Pago Pendiente' ||
+      order.estado === 'Finalizado' ||
+      order.estado === 'Cancelado'
+    ) {
       return { ok: false, error: `No se puede cancelar un pedido en estado "${order.estado}".` };
     }
 
@@ -857,36 +1058,48 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
 
+    const updatedOrdersPreReconcile = state.orders.map((o) =>
+      o.id === orderId
+        ? {
+            ...o,
+            estado: 'Cancelado' as const,
+            items: o.items.map((it) => ({ ...it, cantidadReservada: 0 })),
+          }
+        : o
+    );
+    const updatedOPs = state.productionOrders.map((op) =>
+      op.pedidoId === orderId && isActiveProductionStatus(op.estado)
+        ? { ...op, estado: 'Cancelada' as const }
+        : op
+    );
+    const updatedDeliveriesPre = state.deliveries.map((d) =>
+      d.pedidoId === orderId && d.estado !== 'Entregado'
+        ? { ...d, estado: 'Cancelado' as const }
+        : d
+    );
+
+    const reconciled = reconcileWaitingOrders({
+      orders: updatedOrdersPreReconcile,
+      products: productsCopy,
+      productionOrders: updatedOPs,
+      deliveries: updatedDeliveriesPre,
+      actorRole: activeRole,
+    });
+
     setState((prev) => ({
       ...prev,
-      products: productsCopy,
-      orders: prev.orders.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              estado: 'Cancelado',
-              items: o.items.map((it) => ({ ...it, cantidadReservada: 0 })),
-            }
-          : o
-      ),
-      productionOrders: prev.productionOrders.map((op) =>
-        op.pedidoId === orderId && op.estado !== 'Completada' && op.estado !== 'Cancelada'
-          ? { ...op, estado: 'Cancelada' }
-          : op
-      ),
-      deliveries: prev.deliveries.map((d) =>
-        d.pedidoId === orderId && d.estado !== 'Entregado'
-          ? { ...d, estado: 'Cancelado' }
-          : d
-      ),
-      movements: [...movementsToAdd, ...prev.movements],
+      products: reconciled.products,
+      orders: reconciled.orders,
+      productionOrders: updatedOPs,
+      deliveries: reconciled.deliveries,
+      movements: [...reconciled.movements, ...movementsToAdd, ...prev.movements],
     }));
 
     notify('info', `Pedido ${order.codigo} cancelado. Stock reservado liberado.`);
     return { ok: true };
   };
 
-  // 4. PRODUCTION ORDERS (HU05, HU06)
+  // 4. PRODUCTION ORDERS & MANDATORY QUALITY CONTROL
   const createProductionOrder: NitoplastContextValue['createProductionOrder'] = (input) => {
     const prod = state.products.find((p) => p.id === input.productoId);
     if (!prod) return { ok: false, error: 'Producto no encontrado.' };
@@ -896,13 +1109,8 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const qty = Math.round(input.cantidadSolicitada);
     const queuedUnits = state.productionOrders
-      .filter(
-        (op) =>
-          op.productoId === prod.id &&
-          op.estado !== 'Completada' &&
-          op.estado !== 'Cancelada'
-      )
-      .reduce((sum, op) => sum + Math.max(0, op.cantidadSolicitada - op.unidadesAprobadas), 0);
+      .filter((op) => op.productoId === prod.id && isActiveProductionStatus(op.estado))
+      .reduce((sum, op) => sum + op.cantidadSolicitada, 0);
 
     const days = computeEstimatedDays(qty, prod.capacidadDiaria, queuedUnits);
     const nowIso = new Date().toISOString();
@@ -913,7 +1121,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const opCode = nextSequentialCode(
       'OP',
       state.productionOrders.map((o) => o.codigo),
-      303
+      301
     );
     const isRoll = prod.categoria === 'Rollo Plástico';
 
@@ -957,56 +1165,94 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return { ok: true, data: newOP };
   };
 
-  const advanceProductionOrder: NitoplastContextValue['advanceProductionOrder'] = (
-    opId,
-    nextStatus
-  ) => {
+  const startProductionOrder: NitoplastContextValue['startProductionOrder'] = (opId) => {
     const op = state.productionOrders.find((o) => o.id === opId);
     if (!op) return { ok: false, error: 'Orden de producción no encontrada.' };
+    if (op.estado !== 'Pendiente') {
+      return { ok: false, error: 'Solo se pueden iniciar órdenes en estado Pendiente.' };
+    }
 
     let updatedMaterials = state.rawMaterials;
-    if (op.estado === 'Pendiente' && nextStatus === 'En Extrusión') {
-      const pellet = state.rawMaterials.find((m) => m.tipo === 'Pellets');
-      if (pellet) {
-        if (pellet.stockActual < op.pelletsEstimadosKg) {
-          notify(
-            'info',
-            `Alerta: stock de ${pellet.nombre} bajo (${pellet.stockActual} kg disponibles para ${op.pelletsEstimadosKg} kg est.).`
-          );
-        }
-        updatedMaterials = state.rawMaterials.map((m) =>
-          m.id === pellet.id
-            ? { ...m, stockActual: Math.max(0, m.stockActual - op.pelletsEstimadosKg) }
-            : m
+    const pellet = state.rawMaterials.find((m) => m.tipo === 'Pellets');
+    if (pellet) {
+      if (pellet.stockActual < op.pelletsEstimadosKg) {
+        notify(
+          'info',
+          `Alerta: stock de ${pellet.nombre} bajo (${pellet.stockActual} kg disponibles para ${op.pelletsEstimadosKg} kg est.).`
         );
       }
+      updatedMaterials = state.rawMaterials.map((m) =>
+        m.id === pellet.id
+          ? { ...m, stockActual: Math.max(0, m.stockActual - op.pelletsEstimadosKg) }
+          : m
+      );
     }
 
     setState((prev) => ({
       ...prev,
       rawMaterials: updatedMaterials,
       productionOrders: prev.productionOrders.map((o) =>
-        o.id === opId ? { ...o, estado: nextStatus } : o
+        o.id === opId ? { ...o, estado: 'En Producción' } : o
       ),
     }));
-
-    notify('success', `${op.codigo} actualizada a "${nextStatus}".`);
+    notify('success', `${op.codigo} iniciada (En Producción).`);
     return { ok: true };
   };
 
-  const reportProductionUnits: NitoplastContextValue['reportProductionUnits'] = (
-    opId,
-    approvedDelta,
-    defectiveDelta,
-    markComplete
+  const finishProductionToQualityCheck: NitoplastContextValue['finishProductionToQualityCheck'] = (
+    opId
   ) => {
     const op = state.productionOrders.find((o) => o.id === opId);
     if (!op) return { ok: false, error: 'Orden de producción no encontrada.' };
+    if (op.estado !== 'En Producción') {
+      return {
+        ok: false,
+        error: 'La orden debe estar "En Producción" para enviarla a Control de Calidad.',
+      };
+    }
 
-    const approved = Math.max(0, Math.round(approvedDelta || 0));
-    const defective = Math.max(0, Math.round(defectiveDelta || 0));
-    if (approved === 0 && defective === 0 && !markComplete) {
-      return { ok: false, error: 'Ingrese unidades aprobadas, defectuosas o marque como completada.' };
+    setState((prev) => ({
+      ...prev,
+      productionOrders: prev.productionOrders.map((o) =>
+        o.id === opId ? { ...o, estado: 'Pendiente Control de Calidad' } : o
+      ),
+    }));
+    notify(
+      'info',
+      `${op.codigo} finalizada por planta. Pendiente Control de Calidad para ingreso a inventario.`
+    );
+    return { ok: true };
+  };
+
+  const approveQualityControl: NitoplastContextValue['approveQualityControl'] = (
+    opId,
+    approvedUnits,
+    defectiveUnits,
+    observaciones
+  ) => {
+    if (activeRole !== 'Propietaria') {
+      return {
+        ok: false,
+        error: 'Solo la Propietaria puede aprobar el Control de Calidad e ingresar unidades al inventario.',
+      };
+    }
+    const op = state.productionOrders.find((o) => o.id === opId);
+    if (!op) return { ok: false, error: 'Orden de producción no encontrada.' };
+    if (op.estado !== 'Pendiente Control de Calidad') {
+      return {
+        ok: false,
+        error: 'La orden debe estar en estado "Pendiente Control de Calidad".',
+      };
+    }
+
+    const approved = Math.max(0, Math.round(approvedUnits || 0));
+    const defective = Math.max(0, Math.round(defectiveUnits || 0));
+
+    if (approved === 0 && defective === 0) {
+      return {
+        ok: false,
+        error: 'Debe ingresar las unidades aprobadas y/o defectuosas inspeccionadas.',
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -1027,7 +1273,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cantidad: approved,
         referencia: op.codigo,
         actorRol: activeRole,
-        nota: `Unidades aprobadas en producción (${op.operarioAsignado}).`,
+        nota: `Control de calidad aprobado (${approved} uds buenas ingresadas a stock físico).`,
       });
     }
 
@@ -1042,124 +1288,88 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cantidad: defective,
         referencia: op.codigo,
         actorRol: activeRole,
-        nota: 'Unidades defectuosas separadas para reciclaje con proveedor.',
+        nota: `Unidades defectuosas separadas en control de calidad para reciclaje.`,
       });
     }
 
-    const newTotalApproved = op.unidadesAprobadas + approved;
-    const isFinished = markComplete || newTotalApproved >= op.cantidadSolicitada;
-    const nextOpStatus: ProductionStatus = isFinished
-      ? 'Completada'
-      : op.estado === 'Pendiente'
-        ? 'En Extrusión'
-        : op.estado;
-
-    let ordersCopy = state.orders;
-    let deliveriesCopy = state.deliveries;
-
-    // Auto-reserve newly approved units to linked order if applicable
-    if (op.pedidoId && approved > 0) {
-      const targetOrder = state.orders.find((o) => o.id === op.pedidoId);
-      if (
-        targetOrder &&
-        targetOrder.estado !== 'Cancelado' &&
-        targetOrder.estado !== 'Finalizado' &&
-        targetOrder.estado !== 'Entregado'
-      ) {
-        let remainingToReserveFromBatch = approved;
-        const updatedItems = targetOrder.items.map((item) => {
-          if (item.productoId !== prod.id) return item;
-          const needed = Math.max(0, item.cantidad - item.cantidadReservada);
-          const freeStock = Math.max(0, prod.stockFisico - prod.stockReservado);
-          const toReserve = Math.min(needed, remainingToReserveFromBatch, freeStock);
-          if (toReserve > 0) {
-            prod.stockReservado += toReserve;
-            remainingToReserveFromBatch -= toReserve;
-            movementsToAdd.push({
-              id: generateId('mov'),
-              fecha: nowIso,
-              tipo: 'Reserva Pedido',
-              productoId: prod.id,
-              productoNombre: prod.nombre,
-              cantidad: toReserve,
-              referencia: targetOrder.codigo,
-              actorRol: activeRole,
-              nota: `Asignación automática desde ${op.codigo}.`,
-            });
-            return { ...item, cantidadReservada: item.cantidadReservada + toReserve };
+    const updatedProductionOrders = state.productionOrders.map((o) =>
+      o.id === opId
+        ? {
+            ...o,
+            unidadesAprobadas: approved,
+            unidadesDefectuosas: defective,
+            estado: 'Finalizada' as const,
+            observaciones: observaciones?.trim() || o.observaciones,
           }
-          return item;
-        });
+        : o
+    );
 
-        const allFulfilled = updatedItems.every(
-          (it) => it.cantidadReservada >= it.cantidad
-        );
-
-        const nextOrderStatus = allFulfilled ? 'Listo para Entrega' : targetOrder.estado;
-
-        ordersCopy = state.orders.map((o) =>
-          o.id === targetOrder.id
-            ? { ...o, items: updatedItems, estado: nextOrderStatus }
-            : o
-        );
-
-        if (
-          allFulfilled &&
-          !state.deliveries.some((d) => d.pedidoId === targetOrder.id && d.estado !== 'Cancelado')
-        ) {
-          const deliveryCode = nextSequentialCode(
-            'ENT',
-            state.deliveries.map((d) => d.codigo),
-            204
-          );
-          deliveriesCopy = [
-            {
-              id: generateId('ent'),
-              codigo: deliveryCode,
-              pedidoId: targetOrder.id,
-              pedidoCodigo: targetOrder.codigo,
-              clienteNombre: targetOrder.clienteNombre,
-              modalidad: targetOrder.modalidadEntrega,
-              direccion: targetOrder.direccionEntrega,
-              telefono: targetOrder.telefonoEntrega,
-              estado:
-                targetOrder.modalidadEntrega === 'Recogida en empresa'
-                  ? 'En espera de recogida'
-                  : 'Pendiente de despacho',
-              fechaProgramada: addDaysIso(1),
-              observaciones: `Listo tras completar producción (${op.codigo}).`,
-            },
-            ...state.deliveries,
-          ];
-          notify(
-            'success',
-            `¡Pedido ${targetOrder.codigo} completado en inventario y listo para entrega!`
-          );
-        }
-      }
-    }
+    const reconciled = reconcileWaitingOrders({
+      orders: state.orders,
+      products: productsCopy,
+      productionOrders: updatedProductionOrders,
+      deliveries: state.deliveries,
+      actorRole: activeRole,
+      priorityOrderId: op.pedidoId,
+    });
 
     setState((prev) => ({
       ...prev,
-      products: productsCopy,
-      orders: ordersCopy,
-      deliveries: deliveriesCopy,
-      productionOrders: prev.productionOrders.map((o) =>
-        o.id === opId
-          ? {
-              ...o,
-              unidadesAprobadas: newTotalApproved,
-              unidadesDefectuosas: o.unidadesDefectuosas + defective,
-              estado: nextOpStatus,
-            }
-          : o
-      ),
-      movements: [...movementsToAdd, ...prev.movements],
+      products: reconciled.products,
+      orders: reconciled.orders,
+      deliveries: reconciled.deliveries,
+      productionOrders: updatedProductionOrders,
+      movements: [...reconciled.movements, ...movementsToAdd, ...prev.movements],
+    }));
+
+    if (reconciled.newlyReadyOrderCodes.length > 0) {
+      notify(
+        'success',
+        `Control de calidad aprobado (${op.codigo}). Pedido(s) ${reconciled.newlyReadyOrderCodes.join(', ')} listo(s) para entrega.`
+      );
+    } else {
+      notify(
+        'success',
+        `Control de calidad confirmado para ${op.codigo}: +${approved} uds a inventario físico${defective > 0 ? `, ${defective} a mermas` : ''}.`
+      );
+    }
+    return { ok: true };
+  };
+
+  const cancelProductionOrder: NitoplastContextValue['cancelProductionOrder'] = (opId) => {
+    const op = state.productionOrders.find((o) => o.id === opId);
+    if (!op) return { ok: false, error: 'Orden de producción no encontrada.' };
+    if (op.estado === 'Finalizada' || op.estado === 'Cancelada') {
+      return { ok: false, error: 'No se puede cancelar una orden ya finalizada o cancelada.' };
+    }
+
+    const updatedOPs = state.productionOrders.map((o) =>
+      o.id === opId ? { ...o, estado: 'Cancelada' as const } : o
+    );
+
+    const reconciled = reconcileWaitingOrders({
+      orders: state.orders,
+      products: state.products,
+      productionOrders: updatedOPs,
+      deliveries: state.deliveries,
+      actorRole: activeRole,
+      priorityOrderId: op.pedidoId,
+    });
+
+    setState((prev) => ({
+      ...prev,
+      products: reconciled.products,
+      orders: reconciled.orders,
+      deliveries: reconciled.deliveries,
+      productionOrders: updatedOPs,
+      movements: [...reconciled.movements, ...prev.movements],
     }));
 
     notify(
-      'success',
-      `Avance registrado en ${op.codigo}: +${approved} aprobadas${defective > 0 ? `, +${defective} defectuosas` : ''}.`
+      'info',
+      op.pedidoCodigo
+        ? `Orden ${op.codigo} cancelada. El pedido ${op.pedidoCodigo} volvió a estado que requiere producción.`
+        : `Orden ${op.codigo} cancelada.`
     );
     return { ok: true };
   };
@@ -1200,27 +1410,54 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     const nowIso = new Date().toISOString();
+    const productsWithAdjustment = state.products.map((p) =>
+      p.id === productId ? { ...p, stockFisico: newStock } : p
+    );
+    const manualMovement: InventoryMovement = {
+      id: generateId('mov'),
+      fecha: nowIso,
+      tipo: 'Ajuste Manual',
+      productoId: prod.id,
+      productoNombre: prod.nombre,
+      cantidad: delta,
+      referencia: 'AJUSTE-INV',
+      actorRol: activeRole,
+      nota: nota.trim() || 'Ajuste directo de inventario físico.',
+    };
+
+    const reconciled =
+      delta > 0
+        ? reconcileWaitingOrders({
+            orders: state.orders,
+            products: productsWithAdjustment,
+            productionOrders: state.productionOrders,
+            deliveries: state.deliveries,
+            actorRole: activeRole,
+          })
+        : {
+            orders: state.orders,
+            products: productsWithAdjustment,
+            deliveries: state.deliveries,
+            movements: [],
+            newlyReadyOrderCodes: [],
+          };
+
     setState((prev) => ({
       ...prev,
-      products: prev.products.map((p) =>
-        p.id === productId ? { ...p, stockFisico: newStock } : p
-      ),
-      movements: [
-        {
-          id: generateId('mov'),
-          fecha: nowIso,
-          tipo: 'Ajuste Manual',
-          productoId: prod.id,
-          productoNombre: prod.nombre,
-          cantidad: delta,
-          referencia: 'AJUSTE-INV',
-          actorRol: activeRole,
-          nota: nota.trim() || 'Ajuste directo de inventario físico.',
-        },
-        ...prev.movements,
-      ],
+      products: reconciled.products,
+      orders: reconciled.orders,
+      deliveries: reconciled.deliveries,
+      movements: [...reconciled.movements, manualMovement, ...prev.movements],
     }));
-    notify('success', `Stock de "${prod.codigo}" ajustado (${delta > 0 ? `+${delta}` : delta}).`);
+
+    if (reconciled.newlyReadyOrderCodes.length > 0) {
+      notify(
+        'success',
+        `Stock ajustado y pedido(s) ${reconciled.newlyReadyOrderCodes.join(', ')} cubierto(s) automáticamente.`
+      );
+    } else {
+      notify('success', `Stock de "${prod.codigo}" ajustado (${delta > 0 ? `+${delta}` : delta}).`);
+    }
     return { ok: true };
   };
 
@@ -1248,7 +1485,10 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
     const validItems = input.items.filter((i) => i.cantidad > 0);
     if (!validItems.length) {
-      return { ok: false, error: 'Seleccione al menos un producto con unidades defectuosas a entregar.' };
+      return {
+        ok: false,
+        error: 'Seleccione al menos un producto con unidades defectuosas a entregar.',
+      };
     }
 
     const productsCopy = state.products.map((p) => ({ ...p }));
@@ -1452,7 +1692,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const nowIso = new Date().toISOString();
     const newPayment: Payment = {
       id: generateId('pag'),
-      codigo: nextSequentialCode('PAG', state.payments.map((p) => p.codigo), 505),
+      codigo: nextSequentialCode('PAG', state.payments.map((p) => p.codigo), 501),
       pedidoId: order.id,
       pedidoCodigo: order.codigo,
       clienteId: order.clienteId,
@@ -1567,7 +1807,16 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const restoreSeedData = () => {
     const fresh = createSeedData();
     setState(fresh);
-    notify('info', 'Datos de prueba de NITOPLAST S.A.S. restaurados.');
+    notify('success', 'Datos de prueba consistentes de NITOPLAST S.A.S. cargados.');
+  };
+
+  const clearAllData = () => {
+    const empty = createEmptyData();
+    setState((prev) => ({
+      ...empty,
+      config: prev.config,
+    }));
+    notify('info', 'Todos los registros han sido vaciados.');
   };
 
   const exportJson = () => JSON.stringify(state, null, 2);
@@ -1582,7 +1831,10 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         !Array.isArray(parsed.orders) ||
         !parsed.config
       ) {
-        return { ok: false, error: 'El archivo JSON no corresponde a un respaldo válido de NITOPLAST.' };
+        return {
+          ok: false,
+          error: 'El archivo JSON no corresponde a un respaldo válido de NITOPLAST.',
+        };
       }
       setState(parsed);
       notify('success', 'Datos importados correctamente desde JSON.');
@@ -1613,8 +1865,10 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cancelOrder,
         generateProductionForOrder,
         createProductionOrder,
-        advanceProductionOrder,
-        reportProductionUnits,
+        startProductionOrder,
+        finishProductionToQualityCheck,
+        approveQualityControl,
+        cancelProductionOrder,
         toggleAdditionalOperators,
         adjustProductStock,
         adjustRawMaterialStock,
@@ -1625,6 +1879,7 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         generateInvoice,
         updateConfig,
         restoreSeedData,
+        clearAllData,
         exportJson,
         importJson,
       }}

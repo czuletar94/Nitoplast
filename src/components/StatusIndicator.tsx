@@ -62,19 +62,15 @@ export const ProductionStatusBadge: React.FC<{ status: ProductionStatus }> = ({ 
       text: 'text-slate-600',
       icon: <Clock className="h-3.5 w-3.5 shrink-0" />,
     },
-    'En Extrusión': {
+    'En Producción': {
       text: 'text-blue-700',
       icon: <Factory className="h-3.5 w-3.5 shrink-0" />,
     },
-    'En Corte y Sellado': {
+    'Pendiente Control de Calidad': {
       text: 'text-amber-700',
-      icon: <Factory className="h-3.5 w-3.5 shrink-0" />,
-    },
-    'Control de Calidad': {
-      text: 'text-indigo-700',
       icon: <AlertTriangle className="h-3.5 w-3.5 shrink-0" />,
     },
-    Completada: {
+    Finalizada: {
       text: 'text-emerald-700',
       icon: <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />,
     },
