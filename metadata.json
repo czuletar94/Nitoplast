@@ -1,0 +1,6 @@
+{
+  "name": "NITOPLAST S.A.S. - Gestión Operativa y Comercial",
+  "description": "Sistema integral de gestión comercial, pedidos, inventario, producción, entregas, mermas y facturación para NITOPLAST S.A.S. en Medellín.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
