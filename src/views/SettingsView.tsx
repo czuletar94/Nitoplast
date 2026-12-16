@@ -83,18 +83,19 @@ export const SettingsView: React.FC = () => {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Umbral mínimo para envío a domicilio (unidades) *
+                Umbral mínimo para envío a domicilio (COP) *
               </label>
               <input
                 type="number"
-                min={1}
+                min={0}
+                step={1000}
                 required
                 value={umbral}
                 onChange={(e) => setUmbral(e.target.value)}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm focus:border-emerald-600 focus:outline-none"
               />
               <p className="mt-1 text-[11px] text-slate-500">
-                Pedidos por debajo de este umbral se clasifican como &ldquo;Recogida en empresa&rdquo;.
+                Pedidos con valor total igual o superior a este monto en pesos aplican &ldquo;Envío a domicilio&rdquo;; valores inferiores aplican &ldquo;Recogida en empresa&rdquo;.
               </p>
             </div>
 
@@ -223,7 +224,7 @@ export const SettingsView: React.FC = () => {
                 onClick={() => {
                   if (confirmAction === 'seed') {
                     restoreSeedData();
-                    setUmbral('500');
+                    setUmbral('100000');
                     setIva('19');
                   } else {
                     clearAllData();

@@ -19,7 +19,6 @@ export const ProductsView: React.FC = () => {
   const [categoria, setCategoria] = useState<ProductCategory>('Bolsa Plástica');
   const [nombre, setNombre] = useState('');
   const [tamano, setTamano] = useState('');
-  const [calibre, setCalibre] = useState('');
   const [color, setColor] = useState('');
   const [unidadesPorPaquete, setUnidadesPorPaquete] = useState('100');
   const [precioUnitario, setPrecioUnitario] = useState('');
@@ -34,7 +33,6 @@ export const ProductsView: React.FC = () => {
     setCategoria('Bolsa Plástica');
     setNombre('');
     setTamano('');
-    setCalibre('Calibre 2.0');
     setColor('Negro');
     setUnidadesPorPaquete('100');
     setPrecioUnitario('');
@@ -52,7 +50,6 @@ export const ProductsView: React.FC = () => {
     setCategoria(p.categoria);
     setNombre(p.nombre);
     setTamano(p.tamano);
-    setCalibre(p.calibre);
     setColor(p.color);
     setUnidadesPorPaquete(String(p.unidadesPorPaquete));
     setPrecioUnitario(String(p.precioUnitario));
@@ -89,7 +86,6 @@ export const ProductsView: React.FC = () => {
           categoria,
           nombre,
           tamano,
-          calibre,
           color,
           unidadesPorPaquete: parsedPack,
           precioUnitario: parsedPrice,
@@ -102,7 +98,6 @@ export const ProductsView: React.FC = () => {
           categoria,
           nombre,
           tamano,
-          calibre,
           color,
           unidadesPorPaquete: parsedPack,
           precioUnitario: parsedPrice,
@@ -219,7 +214,7 @@ export const ProductsView: React.FC = () => {
                     <td className="px-5 py-3.5">
                       <div className="font-medium text-slate-900">{p.nombre}</div>
                       <div className="text-xs text-slate-500">
-                        {p.categoria} · {p.tamano} · {p.calibre} · {p.unidadesPorPaquete} uds/paq
+                        {p.categoria} · {p.tamano} · {p.unidadesPorPaquete} uds/paq
                       </div>
                     </td>
                     <td className="px-5 py-3.5 text-xs text-slate-700 whitespace-nowrap">{p.color}</td>
@@ -329,7 +324,7 @@ export const ProductsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 Nombre / Referencia *
@@ -353,22 +348,6 @@ export const ProductsView: React.FC = () => {
                 value={tamano}
                 onChange={(e) => setTamano(e.target.value)}
                 placeholder="Ej. 80x110 cm o 50 cm x 300 m"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Calibre *
-              </label>
-              <input
-                type="text"
-                required
-                value={calibre}
-                onChange={(e) => setCalibre(e.target.value)}
-                placeholder="Ej. Calibre 2.5"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
               />
             </div>

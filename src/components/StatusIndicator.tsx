@@ -1,7 +1,6 @@
 import React from 'react';
 import { OrderStatus, ProductionStatus, DeliveryStatus } from '../types/nitoplast';
 import {
-  AlertTriangle,
   CheckCircle2,
   Clock,
   PackageCheck,
@@ -66,10 +65,6 @@ export const ProductionStatusBadge: React.FC<{ status: ProductionStatus }> = ({ 
       text: 'text-blue-700',
       icon: <Factory className="h-3.5 w-3.5 shrink-0" />,
     },
-    'Pendiente Control de Calidad': {
-      text: 'text-amber-700',
-      icon: <AlertTriangle className="h-3.5 w-3.5 shrink-0" />,
-    },
     Finalizada: {
       text: 'text-emerald-700',
       icon: <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />,
@@ -93,10 +88,6 @@ export const DeliveryStatusBadge: React.FC<{ status: DeliveryStatus }> = ({ stat
     'En espera de recogida': {
       text: 'text-amber-700',
       icon: <Clock className="h-3.5 w-3.5 shrink-0" />,
-    },
-    'Pendiente de despacho': {
-      text: 'text-sky-700',
-      icon: <PackageCheck className="h-3.5 w-3.5 shrink-0" />,
     },
     'En proceso de envío': {
       text: 'text-blue-700',

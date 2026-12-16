@@ -29,7 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'orders', label: 'Pedidos', icon: <ClipboardList className="h-4 w-4 shrink-0" /> },
   { id: 'clients', label: 'Clientes', icon: <Users className="h-4 w-4 shrink-0" /> },
   { id: 'products', label: 'Productos', icon: <Package className="h-4 w-4 shrink-0" /> },
-  { id: 'inventory', label: 'Inventario y Mermas', icon: <Boxes className="h-4 w-4 shrink-0" /> },
+  { id: 'inventory', label: 'Inventario', icon: <Boxes className="h-4 w-4 shrink-0" /> },
   { id: 'production', label: 'Órdenes de Producción', icon: <Factory className="h-4 w-4 shrink-0" /> },
   { id: 'deliveries', label: 'Entregas', icon: <Truck className="h-4 w-4 shrink-0" /> },
   { id: 'billing', label: 'Pagos y Facturación', icon: <CreditCard className="h-4 w-4 shrink-0" /> },
@@ -41,7 +41,7 @@ const VIEW_TITLES: Record<ViewId, string> = {
   orders: 'Gestión de Pedidos',
   clients: 'Directorio de Clientes',
   products: 'Catálogo de Productos',
-  inventory: 'Inventario y Mermas',
+  inventory: 'Inventario',
   production: 'Órdenes de Producción',
   deliveries: 'Entregas y Despachos',
   billing: 'Pagos, Abonos y Facturación',
@@ -101,14 +101,13 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-700 text-sm font-bold text-white">
-              NP
-            </div>
-            <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              NITOPLAST S.A.S.
-            </span>
+        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-4">
+          <div className="flex items-center">
+            <img
+              src="/assets/aistudio/image_da423da9.png"
+              alt="NITOPLAST S.A.S."
+              className="h-10 w-auto max-w-[180px] object-contain"
+            />
           </div>
           <button
             type="button"

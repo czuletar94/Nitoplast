@@ -34,7 +34,6 @@ export interface Product {
   categoria: ProductCategory;
   nombre: string;
   tamano: string;
-  calibre: string;
   color: string;
   unidadesPorPaquete: number;
   precioUnitario: number;
@@ -106,7 +105,6 @@ export interface Order {
 export type ProductionStatus =
   | 'Pendiente'
   | 'En Producción'
-  | 'Pendiente Control de Calidad'
   | 'Finalizada'
   | 'Cancelada';
 
@@ -119,21 +117,17 @@ export interface ProductionOrder {
   pedidoId?: string;
   pedidoCodigo?: string;
   cantidadSolicitada: number;
-  unidadesAprobadas: number;
-  unidadesDefectuosas: number;
   estado: ProductionStatus;
   operarioAsignado: string;
   operariosAdicionalesSolicitados: boolean;
   prioridad: 'Alta' | 'Normal';
   fechaCreacion: string;
   fechaLimiteEstimada: string;
-  pelletsEstimadosKg: number;
   observaciones?: string;
 }
 
 export type DeliveryStatus =
   | 'En espera de recogida'
-  | 'Pendiente de despacho'
   | 'En proceso de envío'
   | 'Entregado'
   | 'Cancelado';

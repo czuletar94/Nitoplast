@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Boxes,
   Factory,
-  ShieldCheck,
   Truck,
   Wallet,
 } from 'lucide-react';
@@ -35,7 +34,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .reduce((sum, o) => sum + o.total, 0);
 
   const activeOps = state.productionOrders.filter((op) => isActiveProductionStatus(op.estado));
-  const pendingQcOps = activeOps.filter((op) => op.estado === 'Pendiente Control de Calidad');
 
   const lowStockProducts = state.products.filter(
     (p) => p.estado === 'Activo' && Math.max(0, p.stockFisico - p.stockReservado) <= p.stockMinimo
@@ -72,8 +70,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     (d) => d.estado !== 'Entregado' && d.estado !== 'Cancelado'
   );
 
-  const totalDefectiveUnits = state.products.reduce((sum, p) => sum + p.stockDefectuoso, 0);
-
   const hasAlerts =
     activeOps.length > 0 || lowStockProducts.length > 0 || ordersNeedingProduction.length > 0;
 
@@ -104,7 +100,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {activeOps.length}
             </div>
             <div className="mt-1 text-xs text-slate-500 tabular-nums">
-              {pendingQcOps.length} pendiente(s) de Control de Calidad
+              {activeOps.filter((op) => op.estado === 'En Producción').length} en curso ·{' '}
+              {activeOps.filter((op) => op.estado === 'Pendiente').length} pendiente(s)
             </div>
           </div>
 
@@ -130,7 +127,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {formatCOP(totalReceivable)}
             </div>
             <div className="mt-1 text-xs text-slate-500 tabular-nums">
-              Merma acumulada por reciclar: {formatNumber(totalDefectiveUnits)} uds
+              {
+                state.orders.filter(
+                  (o) => o.estado !== 'Cancelado' && Math.max(0, o.total - o.totalPagado) > 0
+                ).length
+              }{' '}
+              pedido(s) con saldo pendiente
             </div>
           </div>
         </div>
@@ -265,42 +267,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             ))}
 
-            {/* 2. Órdenes pendientes de Control de Calidad o en producción activa */}
-            {activeOps.map((op) => {
-              const isQc = op.estado === 'Pendiente Control de Calidad';
-              return (
-                <div key={op.id} className="px-5 py-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                        isQc ? 'text-amber-700' : 'text-blue-700'
-                      }`}
-                    >
-                      {isQc ? (
-                        <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <Factory className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <span>
-                        {op.codigo} · {op.estado}
-                      </span>
+            {/* 2. Órdenes de producción activas */}
+            {activeOps.map((op) => (
+              <div key={op.id} className="px-5 py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700">
+                    <Factory className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {op.codigo} · {op.estado}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('production')}
-                      className="text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
-                    >
-                      {isQc ? 'Inspeccionar' : 'Ver orden'}
-                    </button>
-                  </div>
-                  <div className="mt-1 text-sm font-medium text-slate-900">{op.productoNombre}</div>
-                  <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                    Cantidad: {formatNumber(op.cantidadSolicitada)} uds ·{' '}
-                    {op.pedidoCodigo ? `Pedido ${op.pedidoCodigo}` : 'Reposición'}
-                  </div>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('production')}
+                    className="text-xs font-medium text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                  >
+                    Ver orden
+                  </button>
                 </div>
-              );
-            })}
+                <div className="mt-1 text-sm font-medium text-slate-900">{op.productoNombre}</div>
+                <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                  Cantidad: {formatNumber(op.cantidadSolicitada)} uds ·{' '}
+                  {op.pedidoCodigo ? `Pedido ${op.pedidoCodigo}` : 'Reposición'}
+                </div>
+              </div>
+            ))}
 
             {/* 3. Productos con Stock Libre Real debajo del mínimo recomendado */}
             {lowStockProducts.map((prod) => {

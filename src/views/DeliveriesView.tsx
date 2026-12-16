@@ -15,7 +15,6 @@ const DELIVERY_TABS: ('Activas' | DeliveryStatus | 'Todas')[] = [
   'Activas',
   'En proceso de envío',
   'En espera de recogida',
-  'Pendiente de despacho',
   'Entregado',
 ];
 
@@ -145,9 +144,12 @@ export const DeliveriesView: React.FC = () => {
                     </div>
                   )}
 
-                  {del.observaciones && (
-                    <p className="text-xs text-slate-500">{del.observaciones}</p>
-                  )}
+                  {del.observaciones &&
+                    !del.observaciones
+                      .toLowerCase()
+                      .includes('listo para entrega tras cobertura de inventario') && (
+                      <p className="text-xs text-slate-500">{del.observaciones}</p>
+                    )}
                 </div>
 
                 {/* Right Financial Notice & Actions */}
@@ -159,25 +161,26 @@ export const DeliveriesView: React.FC = () => {
                     </div>
                   )}
 
-                  {del.estado === 'Pendiente de despacho' && activeRole === 'Propietaria' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDispatchTarget(del);
-                        setDriver(DRIVERS_LIST[0]);
-                        setVehicle(VEHICLES_LIST[0]);
-                        setScheduledAt(toLocalDateTimeInputValue());
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      <Truck className="h-3.5 w-3.5 text-blue-700" />
-                      <span>Despachar en Camioneta</span>
-                    </button>
-                  )}
+                  {del.estado === 'En proceso de envío' &&
+                    !del.conductorAsignado &&
+                    activeRole === 'Propietaria' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDispatchTarget(del);
+                          setDriver(DRIVERS_LIST[0]);
+                          setVehicle(VEHICLES_LIST[0]);
+                          setScheduledAt(toLocalDateTimeInputValue());
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Truck className="h-3.5 w-3.5 text-blue-700" />
+                        <span>Asignar Conductor</span>
+                      </button>
+                    )}
 
                   {(del.estado === 'En proceso de envío' ||
-                    del.estado === 'En espera de recogida' ||
-                    del.estado === 'Pendiente de despacho') && (
+                    del.estado === 'En espera de recogida') && (
                     <button
                       type="button"
                       onClick={() => openConfirmModal(del)}

@@ -1,13 +1,10 @@
 import React, { useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   CheckCircle2,
-  ClipboardCheck,
   Factory,
   Play,
   Plus,
-  ShieldCheck,
   UserPlus,
   XCircle,
 } from 'lucide-react';
@@ -15,7 +12,6 @@ import { isActiveProductionStatus, useNitoplast } from '../context/NitoplastCont
 import { OPERATORS_LIST } from '../data/seedData';
 import { Modal } from '../components/Modal';
 import { ProductionStatusBadge } from '../components/StatusIndicator';
-import { ProductionOrder } from '../types/nitoplast';
 import { formatDate, formatNumber } from '../utils/format';
 
 export const ProductionView: React.FC = () => {
@@ -24,15 +20,12 @@ export const ProductionView: React.FC = () => {
     activeRole,
     createProductionOrder,
     startProductionOrder,
-    finishProductionToQualityCheck,
-    approveQualityControl,
+    finishProductionOrder,
     cancelProductionOrder,
     toggleAdditionalOperators,
   } = useNitoplast();
 
-  const [statusFilter, setStatusFilter] = useState<
-    'Activas' | 'Pendiente Control de Calidad' | 'Finalizadas' | 'Todas'
-  >('Activas');
+  const [statusFilter, setStatusFilter] = useState<'Activas' | 'Finalizadas' | 'Todas'>('Activas');
   const [operatorFilter, setOperatorFilter] = useState<string>('Todos');
 
   // Create replenishment OP modal
@@ -43,25 +36,10 @@ export const ProductionView: React.FC = () => {
   const [prioridad, setPrioridad] = useState<'Alta' | 'Normal'>('Normal');
   const [obs, setObs] = useState('');
 
-  // Mandatory Quality Control modal (Propietaria only)
-  const [qcOp, setQcOp] = useState<ProductionOrder | null>(null);
-  const [approvedInput, setApprovedInput] = useState('0');
-  const [defectiveInput, setDefectiveInput] = useState('0');
-  const [qcNotes, setQcNotes] = useState('');
-  const [qcError, setQcError] = useState<string | null>(null);
-
   // Cancel OP confirmation
   const [confirmCancelOpId, setConfirmCancelOpId] = useState<string | null>(null);
 
   const activeCatalogProducts = state.products.filter((p) => p.estado === 'Activo');
-
-  const openQualityModal = (op: ProductionOrder) => {
-    setQcOp(op);
-    setApprovedInput(String(op.cantidadSolicitada));
-    setDefectiveInput('0');
-    setQcNotes('');
-    setQcError(null);
-  };
 
   const handleCreateOp = (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,39 +56,16 @@ export const ProductionView: React.FC = () => {
     }
   };
 
-  const handleQualitySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!qcOp) return;
-    setQcError(null);
-    const res = approveQualityControl(
-      qcOp.id,
-      Number(approvedInput),
-      Number(defectiveInput),
-      qcNotes
-    );
-    if (!res.ok) {
-      setQcError(res.error || 'No se pudo registrar el control de calidad.');
-      return;
-    }
-    setQcOp(null);
-  };
-
   const filteredOps = state.productionOrders.filter((op) => {
     const matchStatus =
       statusFilter === 'Todas'
         ? true
         : statusFilter === 'Activas'
           ? isActiveProductionStatus(op.estado)
-          : statusFilter === 'Pendiente Control de Calidad'
-            ? op.estado === 'Pendiente Control de Calidad'
-            : op.estado === 'Finalizada' || op.estado === 'Cancelada';
+          : op.estado === 'Finalizada' || op.estado === 'Cancelada';
     const matchOp = operatorFilter === 'Todos' || op.operarioAsignado === operatorFilter;
     return matchStatus && matchOp;
   });
-
-  const pendingQcCount = state.productionOrders.filter(
-    (op) => op.estado === 'Pendiente Control de Calidad'
-  ).length;
 
   return (
     <div className="space-y-5">
@@ -121,10 +76,6 @@ export const ProductionView: React.FC = () => {
             {(
               [
                 { id: 'Activas', label: 'Activas' },
-                {
-                  id: 'Pendiente Control de Calidad',
-                  label: `Control de Calidad (${pendingQcCount})`,
-                },
                 { id: 'Finalizadas', label: 'Finalizadas / Canceladas' },
                 { id: 'Todas', label: 'Todas' },
               ] as const
@@ -214,7 +165,7 @@ export const ProductionView: React.FC = () => {
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
                     <span>
-                      Cantidad solicitada:{' '}
+                      Cantidad a fabricar:{' '}
                       <strong className="font-mono text-slate-900">
                         {formatNumber(op.cantidadSolicitada)} uds
                       </strong>
@@ -225,7 +176,6 @@ export const ProductionView: React.FC = () => {
                     <span>
                       Plazo estimado: <strong>{formatDate(op.fechaLimiteEstimada)}</strong>
                     </span>
-                    <span>Pellets est.: {op.pelletsEstimadosKg} kg</span>
                     {op.operariosAdicionalesSolicitados && (
                       <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
                         <AlertTriangle className="h-3.5 w-3.5" />
@@ -234,21 +184,9 @@ export const ProductionView: React.FC = () => {
                     )}
                   </div>
 
-                  {op.estado === 'Pendiente Control de Calidad' && (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                      Producción terminada en planta. Bloqueado el ingreso directo al inventario hasta
-                      que la Propietaria registre el Control de Calidad (Aprobadas y Defectuosas).
-                    </div>
-                  )}
-
                   {op.estado === 'Finalizada' && (
-                    <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
-                      <span className="font-semibold text-emerald-700">
-                        Aprobadas a inventario: {formatNumber(op.unidadesAprobadas)} uds
-                      </span>
-                      <span className="font-semibold text-amber-700">
-                        Defectuosas (Merma): {formatNumber(op.unidadesDefectuosas)} uds
-                      </span>
+                    <div className="text-xs font-semibold text-emerald-700 tabular-nums">
+                      +{formatNumber(op.cantidadSolicitada)} uds ingresadas al inventario físico
                     </div>
                   )}
 
@@ -270,37 +208,19 @@ export const ProductionView: React.FC = () => {
                       </button>
                     )}
 
-                    {/* En Producción -> Pendiente Control de Calidad (Operario o Propietaria) */}
+                    {/* En Producción -> Finalizada (direct stock entry + order coverage) */}
                     {op.estado === 'En Producción' && (
                       <button
                         type="button"
-                        onClick={() => finishProductionToQualityCheck(op.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap"
+                        onClick={() => finishProductionOrder(op.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
                       >
-                        <ClipboardCheck className="h-3.5 w-3.5" />
+                        <CheckCircle2 className="h-4 w-4" />
                         <span>Finalizar Producción</span>
                       </button>
                     )}
 
-                    {/* Pendiente Control de Calidad -> Finalizada (Propietaria ONLY) */}
-                    {op.estado === 'Pendiente Control de Calidad' &&
-                      (activeRole === 'Propietaria' ? (
-                        <button
-                          type="button"
-                          onClick={() => openQualityModal(op)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
-                        >
-                          <ShieldCheck className="h-4 w-4" />
-                          <span>Registrar Control de Calidad</span>
-                        </button>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 whitespace-nowrap">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>En espera de inspección (Propietaria)</span>
-                        </span>
-                      ))}
-
-                    {activeRole === 'Propietaria' && op.estado !== 'Pendiente Control de Calidad' && (
+                    {activeRole === 'Propietaria' && (
                       <button
                         type="button"
                         onClick={() => toggleAdditionalOperators(op.id)}
@@ -457,90 +377,6 @@ export const ProductionView: React.FC = () => {
               className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
             >
               Emitir Orden de Producción
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Mandatory Quality Control Inspection Modal (Propietaria) */}
-      <Modal
-        open={Boolean(qcOp)}
-        onClose={() => setQcOp(null)}
-        title={qcOp ? `Control de Calidad Obligatorio — ${qcOp.codigo}` : ''}
-        subtitle={
-          qcOp
-            ? `${qcOp.productoNombre} · Cantidad solicitada: ${formatNumber(qcOp.cantidadSolicitada)} uds`
-            : ''
-        }
-        maxWidthClass="max-w-md"
-      >
-        <form onSubmit={handleQualitySubmit} className="space-y-4">
-          {qcError && (
-            <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-              <span>{qcError}</span>
-            </div>
-          )}
-
-          <div className="rounded-lg bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-            Solo las <strong>Unidades Aprobadas</strong> ingresarán al Stock Físico del producto.
-            Las defectuosas se enviarán automáticamente al inventario de <strong>Mermas</strong>.
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Unidades Aprobadas (ingresan a Stock Físico) *
-            </label>
-            <input
-              type="number"
-              min={0}
-              required
-              value={approvedInput}
-              onChange={(e) => setApprovedInput(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm focus:border-emerald-600 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Unidades Defectuosas / Merma *
-            </label>
-            <input
-              type="number"
-              min={0}
-              required
-              value={defectiveInput}
-              onChange={(e) => setDefectiveInput(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm focus:border-emerald-600 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Observaciones de inspección
-            </label>
-            <textarea
-              rows={2}
-              value={qcNotes}
-              onChange={(e) => setQcNotes(e.target.value)}
-              placeholder="Ej. Lote verificado en espesor y sellado."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
-            <button
-              type="button"
-              onClick={() => setQcOp(null)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
-            >
-              Aprobar y Finalizar Orden
             </button>
           </div>
         </form>

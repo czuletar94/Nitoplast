@@ -1,21 +1,16 @@
 import React, { useState } from 'react';
-import {
-  AlertCircle,
-  CreditCard,
-  FileText,
-  Printer,
-  Wallet,
-} from 'lucide-react';
+import { AlertCircle, CreditCard, FileDown, FileText, Wallet } from 'lucide-react';
 import { useNitoplast } from '../context/NitoplastContext';
 import { Modal } from '../components/Modal';
 import { OrderStatusBadge } from '../components/StatusIndicator';
-import { Invoice, Order, PaymentMethod } from '../types/nitoplast';
-import { formatCOP, formatDate, formatDateTime, formatNumber } from '../utils/format';
+import { Order, PaymentMethod } from '../types/nitoplast';
+import { formatCOP, formatDateTime } from '../utils/format';
+import { downloadInvoicePdf } from '../utils/invoicePdf';
 
-type BillingTab = 'cartera' | 'pagos' | 'facturas';
+type BillingTab = 'cartera' | 'pagos';
 
 export const BillingView: React.FC = () => {
-  const { state, registerPayment, generateInvoice } = useNitoplast();
+  const { state, registerPayment, generateInvoice, notify } = useNitoplast();
   const [tab, setTab] = useState<BillingTab>('cartera');
 
   // Register Payment Modal
@@ -25,9 +20,6 @@ export const BillingView: React.FC = () => {
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
-
-  // Invoice Preview Modal
-  const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null);
 
   const activeBillableOrders = state.orders.filter((o) => o.estado !== 'Cancelado');
   const totalBilled = activeBillableOrders.reduce((sum, o) => sum + o.total, 0);
@@ -64,11 +56,13 @@ export const BillingView: React.FC = () => {
     setPayOrder(null);
   };
 
-  const handleOpenInvoiceForOrder = (orderId: string) => {
+  const handleDownloadInvoicePdf = async (orderId: string) => {
     const res = generateInvoice(orderId);
-    if (res.ok && res.data) {
-      setPreviewInvoice(res.data);
+    if (!res.ok || !res.data) {
+      notify('error', res.error || 'No se pudo generar la factura PDF.');
+      return;
     }
+    await downloadInvoicePdf(res.data, state.config);
   };
 
   return (
@@ -111,7 +105,6 @@ export const BillingView: React.FC = () => {
         {[
           { id: 'cartera', label: 'Cartera por Pedido' },
           { id: 'pagos', label: `Historial de Pagos y Abonos (${state.payments.length})` },
-          { id: 'facturas', label: `Facturas Emitidas (${state.invoices.length})` },
         ].map((t) => (
           <button
             key={t.id}
@@ -187,17 +180,31 @@ export const BillingView: React.FC = () => {
                           )}
                           <button
                             type="button"
-                            onClick={() => handleOpenInvoiceForOrder(order.id)}
+                            onClick={() => void handleDownloadInvoicePdf(order.id)}
+                            title={
+                              existingInvoice
+                                ? `Descargar PDF ${existingInvoice.numeroFactura}`
+                                : 'Generar y descargar factura PDF'
+                            }
                             className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
                           >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>{existingInvoice ? existingInvoice.numeroFactura : 'Facturar'}</span>
+                            <FileDown className="h-3.5 w-3.5 text-emerald-700" />
+                            <span>
+                              {existingInvoice ? `${existingInvoice.numeroFactura} PDF` : 'Facturar PDF'}
+                            </span>
                           </button>
                         </div>
                       </td>
                     </tr>
                   );
                 })}
+                {activeBillableOrders.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="px-5 py-10 text-center text-sm text-slate-500">
+                      No hay pedidos facturables registrados.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -240,72 +247,13 @@ export const BillingView: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 3: Invoices */}
-      {tab === 'facturas' && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="px-5 py-3">Factura</th>
-                  <th className="px-5 py-3">Fecha Emisión</th>
-                  <th className="px-5 py-3">Pedido</th>
-                  <th className="px-5 py-3">Cliente / NIT</th>
-                  <th className="px-5 py-3">Estado Pago</th>
-                  <th className="px-5 py-3 text-right">Total</th>
-                  <th className="px-5 py-3 text-right">Ver / Imprimir</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {state.invoices.map((inv) => (
-                  <tr key={inv.id} className="hover:bg-slate-50/70">
-                    <td className="px-5 py-3.5 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
-                      {inv.numeroFactura}
-                    </td>
-                    <td className="px-5 py-3.5 font-mono text-xs text-slate-500 whitespace-nowrap">
-                      {formatDate(inv.fechaEmision)}
-                    </td>
-                    <td className="px-5 py-3.5 font-mono text-xs text-slate-700 whitespace-nowrap">
-                      {inv.pedidoCodigo}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <div className="font-medium text-slate-900">{inv.clienteNombre}</div>
-                      <div className="font-mono text-xs text-slate-500">NIT: {inv.clienteNit}</div>
-                    </td>
-                    <td className="px-5 py-3.5 text-xs font-semibold">
-                      <span
-                        className={
-                          inv.estadoPago === 'Pagada'
-                            ? 'text-emerald-700'
-                            : inv.estadoPago === 'Parcial'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
-                        }
-                      >
-                        {inv.estadoPago}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                      {formatCOP(inv.total)}
-                    </td>
-                    <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewInvoice(inv)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        <span>Ver Factura</span>
-                      </button>
+                {state.payments.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-500">
+                      No se han registrado pagos ni abonos aún.
                     </td>
                   </tr>
-                ))}
+                )}
               </tbody>
             </table>
           </div>
@@ -405,130 +353,6 @@ export const BillingView: React.FC = () => {
               </button>
             </div>
           </form>
-        )}
-      </Modal>
-
-      {/* Printable Invoice Modal */}
-      <Modal
-        open={Boolean(previewInvoice)}
-        onClose={() => setPreviewInvoice(null)}
-        title={previewInvoice ? `Factura de Venta ${previewInvoice.numeroFactura}` : ''}
-        maxWidthClass="max-w-2xl"
-      >
-        {previewInvoice && (
-          <div className="space-y-5">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5">
-              <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-4 sm:flex-row">
-                <div>
-                  <div className="font-display text-lg font-bold text-slate-900">
-                    {state.config.empresaNombre}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    NIT: {state.config.empresaNit}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    {state.config.empresaDireccion}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    Tel: {state.config.empresaTelefono} · {state.config.empresaEmail}
-                  </div>
-                </div>
-                <div className="text-left sm:text-right">
-                  <div className="font-mono text-base font-bold text-emerald-800">
-                    {previewInvoice.numeroFactura}
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    Emisión: {formatDate(previewInvoice.fechaEmision)}
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    Pedido ref.: <span className="font-mono">{previewInvoice.pedidoCodigo}</span>
-                  </div>
-                  <div className="mt-1 text-xs font-semibold text-slate-800">
-                    Estado: {previewInvoice.estadoPago}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-                <div>
-                  <span className="font-semibold text-slate-500">Cliente:</span>
-                  <div className="font-medium text-slate-900">{previewInvoice.clienteNombre}</div>
-                  <div className="font-mono text-slate-600">
-                    CC / NIT: {previewInvoice.clienteNit}
-                  </div>
-                </div>
-                <div>
-                  <span className="font-semibold text-slate-500">Entrega / Contacto:</span>
-                  <div className="text-slate-800">{previewInvoice.clienteDireccion}</div>
-                  <div className="font-mono text-slate-600">
-                    Tel: {previewInvoice.clienteTelefono}
-                  </div>
-                </div>
-              </div>
-
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-y border-slate-200 bg-slate-50 text-slate-500">
-                    <th className="py-2 pr-2">Descripción</th>
-                    <th className="py-2 px-2 text-right">Cant.</th>
-                    <th className="py-2 px-2 text-right">V. Unitario</th>
-                    <th className="py-2 pl-2 text-right">Subtotal</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {previewInvoice.items.map((it) => (
-                    <tr key={it.productoId}>
-                      <td className="py-2 pr-2">
-                        <div className="font-medium text-slate-900">{it.productoNombre}</div>
-                        <div className="font-mono text-slate-500">{it.productoCodigo}</div>
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
-                        {formatNumber(it.cantidad)}
-                      </td>
-                      <td className="py-2 px-2 text-right font-mono tabular-nums">
-                        {formatCOP(it.precioUnitario)}
-                      </td>
-                      <td className="py-2 pl-2 text-right font-mono font-semibold tabular-nums">
-                        {formatCOP(it.subtotal)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              <div className="flex flex-col items-end gap-1 border-t border-slate-200 pt-3 text-xs tabular-nums">
-                <div>
-                  Subtotal:{' '}
-                  <span className="font-mono font-medium">{formatCOP(previewInvoice.subtotal)}</span>
-                </div>
-                <div>
-                  IVA ({previewInvoice.tasaIva}%):{' '}
-                  <span className="font-mono font-medium">{formatCOP(previewInvoice.iva)}</span>
-                </div>
-                <div className="text-base font-bold text-slate-900">
-                  Total Factura: <span className="font-mono">{formatCOP(previewInvoice.total)}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 no-print">
-              <button
-                type="button"
-                onClick={() => setPreviewInvoice(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
-              >
-                Cerrar
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
-              >
-                <Printer className="h-4 w-4" />
-                <span>Imprimir Factura</span>
-              </button>
-            </div>
-          </div>
         )}
       </Modal>
     </div>

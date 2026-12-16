@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  Edit2,
   Eye,
   Factory,
   FileText,
@@ -56,9 +57,9 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const {
     state,
     createOrder,
+    updateOrder,
     cancelOrder,
     generateProductionForOrder,
-    generateInvoice,
     setActiveView,
   } = useNitoplast();
 
@@ -68,6 +69,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [createOpen, setCreateOpen] = useState(false);
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [editOrderId, setEditOrderId] = useState<string | null>(null);
 
   // Create order form state
   const [clienteId, setClienteId] = useState('');
@@ -86,6 +88,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [pagoMetodo, setPagoMetodo] = useState<PaymentMethod>('Efectivo');
   const [pagoReferencia, setPagoReferencia] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Edit order form state
+  const [editCondicionPago, setEditCondicionPago] = useState<PaymentCondition>('Contado');
+  const [editTelefono, setEditTelefono] = useState('');
+  const [editDireccion, setEditDireccion] = useState('');
+  const [editObservaciones, setEditObservaciones] = useState('');
+  const [editItems, setEditItems] = useState<{ productoId: string; cantidad: string }[]>([]);
+  const [editGenerarOP, setEditGenerarOP] = useState(true);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const activeProducts = state.products.filter((p) => p.estado === 'Activo');
 
@@ -187,11 +198,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   const totalUnits = availabilityLines.reduce((sum, l) => sum + l.qty, 0);
-  const modalidadCalculada =
-    totalUnits >= state.config.umbralEnvioDomicilio ? 'Envío a domicilio' : 'Recogida en empresa';
   const subtotalCalculado = availabilityLines.reduce((sum, l) => sum + l.lineSubtotal, 0);
   const ivaCalculado = Math.round((subtotalCalculado * state.config.tasaIva) / 100);
   const totalCalculado = subtotalCalculado + ivaCalculado;
+  const modalidadCalculada =
+    totalCalculado >= state.config.umbralEnvioDomicilio
+      ? 'Envío a domicilio'
+      : 'Recogida en empresa';
   const hasAnyShortfall = availabilityLines.some((l) => l.faltante > 0);
   const maxEstimatedDays = availabilityLines.reduce(
     (max, l) => Math.max(max, l.estimatedDays),
@@ -232,6 +245,138 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       return;
     }
     closeCreateModal();
+  };
+
+  // Edit Order Helpers
+  const editingOrder: Order | undefined = state.orders.find((o) => o.id === editOrderId);
+
+  const openEditModal = (order: Order) => {
+    const client = state.clients.find((c) => c.id === order.clienteId);
+    const defaultAddress = order.direccionEntrega.startsWith('Planta NITOPLAST')
+      ? client?.direccion || ''
+      : order.direccionEntrega;
+
+    setEditOrderId(order.id);
+    setEditCondicionPago(order.condicionPago);
+    setEditTelefono(order.telefonoEntrega);
+    setEditDireccion(defaultAddress);
+    setEditObservaciones(order.observaciones || '');
+    setEditItems(
+      order.items.map((it) => ({
+        productoId: it.productoId,
+        cantidad: String(it.cantidad),
+      }))
+    );
+    setEditGenerarOP(true);
+    setEditError(null);
+  };
+
+  const addEditItemRow = () => {
+    const unused = activeProducts.find((p) => !editItems.some((it) => it.productoId === p.id));
+    setEditItems((prev) => [
+      ...prev,
+      { productoId: unused?.id || activeProducts[0]?.id || '', cantidad: '100' },
+    ]);
+  };
+
+  const removeEditItemRow = (idx: number) => {
+    if (editItems.length <= 1) return;
+    setEditItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const updateEditItemRow = (idx: number, field: 'productoId' | 'cantidad', value: string) => {
+    setEditItems((prev) => prev.map((it, i) => (i === idx ? { ...it, [field]: value } : it)));
+  };
+
+  const editAggregatedMap = new Map<string, number>();
+  for (const row of editItems) {
+    const q = Math.max(0, Math.round(Number(row.cantidad) || 0));
+    if (row.productoId && q > 0) {
+      editAggregatedMap.set(row.productoId, (editAggregatedMap.get(row.productoId) ?? 0) + q);
+    }
+  }
+
+  const editAvailabilityLines = editingOrder
+    ? Array.from(editAggregatedMap.entries())
+        .map(([prodId, qty]) => {
+          const prod = state.products.find((p) => p.id === prodId);
+          if (!prod) return null;
+          const prevItem = editingOrder.items.find((it) => it.productoId === prodId);
+          const unitPrice = prevItem ? prevItem.precioUnitario : prod.precioUnitario;
+          const prevReserved = prevItem ? prevItem.cantidadReservada : 0;
+          const isPreDelivery =
+            editingOrder.estado !== 'Entregado' && editingOrder.estado !== 'Pago Pendiente';
+          const effectiveFreeStock = isPreDelivery
+            ? Math.max(0, prod.stockFisico - prod.stockReservado) + prevReserved
+            : Math.max(0, prod.stockFisico - prod.stockReservado) + (prevItem?.cantidad || 0);
+          const faltante = isPreDelivery ? Math.max(0, qty - effectiveFreeStock) : 0;
+          const hasActiveOP = state.productionOrders.some(
+            (op) =>
+              op.pedidoId === editingOrder.id &&
+              op.productoId === prod.id &&
+              isActiveProductionStatus(op.estado)
+          );
+          const otherQueued = state.productionOrders
+            .filter(
+              (op) =>
+                op.pedidoId !== editingOrder.id &&
+                op.productoId === prod.id &&
+                isActiveProductionStatus(op.estado)
+            )
+            .reduce((sum, op) => sum + op.cantidadSolicitada, 0);
+          const estimatedDays =
+            faltante > 0 ? computeEstimatedDays(faltante, prod.capacidadDiaria, otherQueued) : 0;
+          return {
+            prod,
+            qty,
+            effectiveFreeStock,
+            faltante,
+            hasActiveOP,
+            estimatedDays,
+            lineSubtotal: qty * unitPrice,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : [];
+
+  const editSubtotal = editAvailabilityLines.reduce((sum, l) => sum + l.lineSubtotal, 0);
+  const editIva = Math.round((editSubtotal * state.config.tasaIva) / 100);
+  const editTotal = editSubtotal + editIva;
+  const editSaldoCalculado = editingOrder
+    ? Math.max(0, editTotal - editingOrder.totalPagado)
+    : 0;
+  const editModalidadCalculada =
+    editTotal >= state.config.umbralEnvioDomicilio
+      ? 'Envío a domicilio'
+      : 'Recogida en empresa';
+  const editHasShortfallWithoutOP = editAvailabilityLines.some(
+    (l) => l.faltante > 0 && !l.hasActiveOP
+  );
+
+  const handleSubmitEditOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOrder) return;
+    setEditError(null);
+
+    const parsedItems = editItems.map((it) => ({
+      productoId: it.productoId,
+      cantidad: Number(it.cantidad),
+    }));
+
+    const res = updateOrder(editingOrder.id, {
+      condicionPago: editCondicionPago,
+      telefonoEntrega: editTelefono,
+      direccionEntrega: editDireccion,
+      observaciones: editObservaciones,
+      items: parsedItems,
+      generarProduccionFaltante: editGenerarOP,
+    });
+
+    if (!res.ok) {
+      setEditError(res.error || 'No se pudo actualizar el pedido.');
+      return;
+    }
+    setEditOrderId(null);
   };
 
   const filteredOrders = state.orders.filter((o) => {
@@ -444,7 +589,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         open={createOpen}
         onClose={closeCreateModal}
         title="Registrar Nuevo Pedido"
-        subtitle={`Clasificación automática: >= ${formatNumber(state.config.umbralEnvioDomicilio)} uds aplica Envío a domicilio; menor cantidad Recogida en empresa.`}
+        subtitle={`Clasificación automática: valor total >= ${formatCOP(state.config.umbralEnvioDomicilio)} aplica Envío a domicilio; menor valor Recogida en empresa.`}
         maxWidthClass="max-w-3xl"
       >
         {state.clients.length === 0 || activeProducts.length === 0 ? (
@@ -635,7 +780,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     Verificación de Stock Libre Real (Físico − Reservado)
                   </span>
                   <span className="text-xs font-medium text-slate-600 tabular-nums">
-                    Total: {formatNumber(totalUnits)} uds · Modalidad:{' '}
+                    Total: {formatNumber(totalUnits)} uds ({formatCOP(totalCalculado)}) · Modalidad:{' '}
                     <strong className="text-slate-900">{modalidadCalculada}</strong>
                   </span>
                 </div>
@@ -978,11 +1123,20 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
             {/* Footer Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
               <div className="flex flex-wrap items-center gap-2">
+                {detailOrder.estado !== 'Finalizado' && detailOrder.estado !== 'Cancelado' && (
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(detailOrder)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" />
+                    <span>Editar Pedido</span>
+                  </button>
+                )}
                 {detailOrder.estado !== 'Cancelado' && (
                   <button
                     type="button"
                     onClick={() => {
-                      generateInvoice(detailOrder.id);
                       setDetailOrderId(null);
                       setActiveView('billing');
                     }}
@@ -1028,6 +1182,263 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 )}
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Edit Order Modal */}
+      <Modal
+        open={Boolean(editingOrder)}
+        onClose={() => setEditOrderId(null)}
+        title={editingOrder ? `Editar Pedido ${editingOrder.codigo}` : ''}
+        subtitle={
+          editingOrder
+            ? `${editingOrder.clienteNombre} · Recalculación automática de totales, saldo, reserva y producción.`
+            : ''
+        }
+        maxWidthClass="max-w-3xl"
+      >
+        {editingOrder && (
+          <form onSubmit={handleSubmitEditOrder} className="space-y-5">
+            {editError && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <span>{editError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Condición de pago *
+                </label>
+                <select
+                  value={editCondicionPago}
+                  onChange={(e) => setEditCondicionPago(e.target.value as PaymentCondition)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                >
+                  <option value="Contado">Contado</option>
+                  <option value="Contra entrega">Contra entrega</option>
+                  <option value="Abonos">Abonos</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Teléfono de contacto *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTelefono}
+                  onChange={(e) => setEditTelefono(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {editModalidadCalculada === 'Envío a domicilio' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Dirección de entrega (obligatoria para envío a domicilio) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editDireccion}
+                  onChange={(e) => setEditDireccion(e.target.value)}
+                  placeholder="Dirección completa de entrega"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {/* Edit Items Builder */}
+            <div className="space-y-3 border-t border-slate-200 pt-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">Productos y Cantidades</h3>
+                <button
+                  type="button"
+                  onClick={addEditItemRow}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Agregar ítem</span>
+                </button>
+              </div>
+
+              {editItems.map((row, idx) => {
+                const selectableProducts = state.products.filter(
+                  (p) => p.estado === 'Activo' || p.id === row.productoId
+                );
+                return (
+                  <div key={idx} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <select
+                      value={row.productoId}
+                      onChange={(e) => updateEditItemRow(idx, 'productoId', e.target.value)}
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                    >
+                      {selectableProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.codigo} — {p.nombre} ({formatCOP(p.precioUnitario)})
+                        </option>
+                      ))}
+                    </select>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        required
+                        value={row.cantidad}
+                        onChange={(e) => updateEditItemRow(idx, 'cantidad', e.target.value)}
+                        className="w-28 rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm focus:border-emerald-600 focus:outline-none"
+                      />
+                      {editItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeEditItemRow(idx)}
+                          className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                          title="Quitar ítem"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Live Stock & Production Sync Preview */}
+            {editAvailabilityLines.length > 0 && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Reevaluación de Inventario, Producción y Modalidad
+                  </span>
+                  <span className="text-xs font-medium text-slate-600 tabular-nums">
+                    Modalidad:{' '}
+                    <strong className="text-slate-900">{editModalidadCalculada}</strong> (umbral{' '}
+                    {formatCOP(state.config.umbralEnvioDomicilio)})
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200">
+                  {editAvailabilityLines.map(
+                    ({ prod, qty, effectiveFreeStock, faltante, hasActiveOP, estimatedDays }) => (
+                      <div
+                        key={prod.id}
+                        className="flex flex-col gap-1 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div>
+                          <span className="font-mono font-semibold text-slate-800">
+                            {prod.codigo}
+                          </span>{' '}
+                          <span className="text-slate-700">· Nuevo: {formatNumber(qty)} uds</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                          <span className="text-slate-500">
+                            Disp. para este pedido:{' '}
+                            <strong className="text-slate-900">
+                              {formatNumber(effectiveFreeStock)}
+                            </strong>
+                          </span>
+                          {faltante === 0 ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>
+                                {hasActiveOP
+                                  ? 'Cubierto (cancela OP activa)'
+                                  : 'Cubierto por stock'}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              <span>
+                                {hasActiveOP
+                                  ? `OP ajustada a ${formatNumber(faltante)} uds (~${estimatedDays} d)`
+                                  : `Faltan ${formatNumber(faltante)} uds (~${estimatedDays} d)`}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  )}
+                </div>
+
+                {editHasShortfallWithoutOP && (
+                  <label className="flex cursor-pointer items-start gap-2.5 border-t border-slate-200 pt-3 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={editGenerarOP}
+                      onChange={(e) => setEditGenerarOP(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                    />
+                    <span>
+                      <strong>Crear Orden de Producción automáticamente</strong> para cubrir las
+                      nuevas unidades faltantes sin orden activa.
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Observations & Financial Recalculation */}
+            <div className="grid grid-cols-1 gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Observaciones
+                </label>
+                <textarea
+                  rows={2}
+                  value={editObservaciones}
+                  onChange={(e) => setEditObservaciones(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-col justify-end space-y-1 text-right text-xs tabular-nums">
+                <div className="text-slate-500">
+                  Subtotal: <span className="font-mono text-slate-800">{formatCOP(editSubtotal)}</span>
+                </div>
+                <div className="text-slate-500">
+                  IVA ({state.config.tasaIva}%):{' '}
+                  <span className="font-mono text-slate-800">{formatCOP(editIva)}</span>
+                </div>
+                <div className="text-base font-bold text-slate-900">
+                  Nuevo Total: <span className="font-mono">{formatCOP(editTotal)}</span>
+                </div>
+                <div className="text-slate-600">
+                  Pagado:{' '}
+                  <span className="font-mono text-emerald-700">
+                    {formatCOP(editingOrder.totalPagado)}
+                  </span>{' '}
+                  · Nuevo Saldo:{' '}
+                  <span className="font-mono font-semibold text-amber-700">
+                    {formatCOP(editSaldoCalculado)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
+              <button
+                type="button"
+                onClick={() => setEditOrderId(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-emerald-700 px-5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                Guardar Cambios del Pedido
+              </button>
+            </div>
+          </form>
         )}
       </Modal>
     </div>
