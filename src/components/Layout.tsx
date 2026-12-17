@@ -70,7 +70,10 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     (op) => op.estado !== 'Finalizada' && op.estado !== 'Cancelada'
   ).length;
   const activeDeliveriesCount = state.deliveries.filter(
-    (d) => d.estado !== 'Entregado' && d.estado !== 'Cancelado'
+    (d) =>
+      d.estado !== 'Entregado' &&
+      d.estado !== 'Cancelado' &&
+      (activeRole !== 'Repartidor' || d.modalidad === 'Envío a domicilio')
   ).length;
 
   const getCountForNav = (id: ViewId): number | null => {

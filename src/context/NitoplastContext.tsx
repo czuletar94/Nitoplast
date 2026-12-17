@@ -1631,6 +1631,11 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const startProductionOrder: NitoplastContextValue['startProductionOrder'] = (opId) => {
+    if (activeRole !== 'Operario') {
+      const msg = 'Solo los operarios pueden iniciar una orden de producción.';
+      notify('error', msg);
+      return { ok: false, error: msg };
+    }
     const op = state.productionOrders.find((o) => o.id === opId);
     if (!op) return { ok: false, error: 'Orden de producción no encontrada.' };
     if (op.estado !== 'Pendiente') {
@@ -1648,6 +1653,11 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const finishProductionOrder: NitoplastContextValue['finishProductionOrder'] = (opId) => {
+    if (activeRole !== 'Operario') {
+      const msg = 'Solo los operarios pueden marcar una orden de producción como completada.';
+      notify('error', msg);
+      return { ok: false, error: msg };
+    }
     const op = state.productionOrders.find((o) => o.id === opId);
     if (!op) return { ok: false, error: 'Orden de producción no encontrada.' };
     if (op.estado !== 'En Producción') {
@@ -1807,6 +1817,19 @@ export const NitoplastProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   ) => {
     const del = state.deliveries.find((d) => d.id === deliveryId);
     if (!del) return { ok: false, error: 'Registro de entrega no encontrado.' };
+    if (del.estado === 'Entregado' || del.estado === 'Cancelado') {
+      return { ok: false, error: 'Esta entrega ya fue finalizada o cancelada.' };
+    }
+    if (del.estado === 'En proceso de envío' && activeRole !== 'Repartidor') {
+      const msg = 'Solo el conductor (Repartidor) puede confirmar la entrega de pedidos en proceso de envío.';
+      notify('error', msg);
+      return { ok: false, error: msg };
+    }
+    if (del.modalidad === 'Recogida en empresa' && activeRole === 'Repartidor') {
+      const msg = 'Las entregas para recogida en planta NITOPLAST no corresponden al repartidor.';
+      notify('error', msg);
+      return { ok: false, error: msg };
+    }
     if (!fechaHoraEntrega) {
       return { ok: false, error: 'Debe indicar la fecha y hora exacta de entrega.' };
     }

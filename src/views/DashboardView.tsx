@@ -370,7 +370,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => setActiveView('inventory')}
               className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
             >
-              <span>Kardex completo</span>
+              <span>Ver inventario</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>

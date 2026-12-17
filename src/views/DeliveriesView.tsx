@@ -69,23 +69,33 @@ export const DeliveriesView: React.FC = () => {
     }
   };
 
+  const visibleTabs =
+    activeRole === 'Repartidor'
+      ? DELIVERY_TABS.filter((t) => t !== 'En espera de recogida')
+      : DELIVERY_TABS;
+  const effectiveTab =
+    activeRole === 'Repartidor' && tab === 'En espera de recogida' ? 'Activas' : tab;
+
   const filteredDeliveries = state.deliveries.filter((d) => {
-    if (tab === 'Todas') return true;
-    if (tab === 'Activas') return d.estado !== 'Entregado' && d.estado !== 'Cancelado';
-    return d.estado === tab;
+    if (activeRole === 'Repartidor' && d.modalidad !== 'Envío a domicilio') {
+      return false;
+    }
+    if (effectiveTab === 'Todas') return true;
+    if (effectiveTab === 'Activas') return d.estado !== 'Entregado' && d.estado !== 'Cancelado';
+    return d.estado === effectiveTab;
   });
 
   return (
     <div className="space-y-5">
       {/* Filter Tabs */}
       <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 p-1">
-        {DELIVERY_TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTab(t)}
             className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tab === t
+              effectiveTab === t
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -179,7 +189,7 @@ export const DeliveriesView: React.FC = () => {
                       </button>
                     )}
 
-                  {(del.estado === 'En proceso de envío' ||
+                  {((del.estado === 'En proceso de envío' && activeRole === 'Repartidor') ||
                     del.estado === 'En espera de recogida') && (
                     <button
                       type="button"

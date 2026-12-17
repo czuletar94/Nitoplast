@@ -196,8 +196,8 @@ export const ProductionView: React.FC = () => {
                 {/* Right Actions */}
                 {isActive && (
                   <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
-                    {/* Pendiente -> En Producción */}
-                    {op.estado === 'Pendiente' && (
+                    {/* Pendiente -> En Producción (exclusivo para Operario) */}
+                    {op.estado === 'Pendiente' && activeRole === 'Operario' && (
                       <button
                         type="button"
                         onClick={() => startProductionOrder(op.id)}
@@ -208,8 +208,8 @@ export const ProductionView: React.FC = () => {
                       </button>
                     )}
 
-                    {/* En Producción -> Finalizada (direct stock entry + order coverage) */}
-                    {op.estado === 'En Producción' && (
+                    {/* En Producción -> Finalizada (exclusivo para Operario) */}
+                    {op.estado === 'En Producción' && activeRole === 'Operario' && (
                       <button
                         type="button"
                         onClick={() => finishProductionOrder(op.id)}
